@@ -18,6 +18,9 @@ path = "src/main.rs"
 
 [dependencies]
 pet-core = { path = "../pet-core" }
+pet-sources = { path = "../pet-sources" }
+# Headless run only: Ctrl+C asks the engine for its final save.
+ctrlc = "3"
 directories = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
