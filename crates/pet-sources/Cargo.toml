@@ -1,0 +1,24 @@
+[package]
+name = "pet-sources"
+description = "Signal sources for the desktop pet: OS idle time (and, later, AI usage providers)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+pet-core = { path = "../pet-core" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# XScreenSaver extension: ms since last user input (X11 and XWayland sessions).
+x11rb = { version = "0.13", default-features = false, features = ["screensaver"] }
+# ext-idle-notify-v1 over the pure-Rust wayland backend (no libwayland needed).
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
