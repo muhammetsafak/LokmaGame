@@ -159,6 +159,9 @@ name = "pet-sources"
 version = "0.1.0"
 dependencies = [
  "pet-core",
+ "serde",
+ "serde_json",
+ "tempfile",
  "wayland-client",
  "wayland-protocols",
  "windows-sys 0.101.0",

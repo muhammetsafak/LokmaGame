@@ -1,6 +1,6 @@
 [package]
 name = "pet-sources"
-description = "Signal sources for the desktop pet: OS idle time (and, later, AI usage providers)."
+description = "Signal sources for the desktop pet: OS idle time and AI token usage providers."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 pet-core = { path = "../pet-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [
@@ -22,3 +24,6 @@ x11rb = { version = "0.13", default-features = false, features = ["screensaver"]
 # ext-idle-notify-v1 over the pure-Rust wayland backend (no libwayland needed).
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+
+[dev-dependencies]
+tempfile = "3"

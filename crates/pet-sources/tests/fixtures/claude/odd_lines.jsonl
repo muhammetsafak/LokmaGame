@@ -1,0 +1,5 @@
+{"type":"assistant","sessionId":"sess-c","requestId":"req_20","message":{"id":"msg_20","role":"assistant","content":[],"usage":null}}
+{"type":"assistant","sessionId":"sess-c","requestId":"req_21","message":{"id":"msg_21","role":"assistant","content":[],"usage":{}}}
+{"type":"assistant","sessionId":"sess-c","requestId":"req_22","message":{"id":"msg_22","model":"<synthetic>","role":"assistant","content":[],"usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}
+{"type":"user","sessionId":"sess-c","message":{"role":"user","content":"mentions usage but is not a record"}}
+{"type":"attachment","sessionId":"sess-c","attachment":{"usage":"not-a-record"}}

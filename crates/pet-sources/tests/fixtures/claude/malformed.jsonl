@@ -1,0 +1,4 @@
+{"type":"assistant","requestId":"req_30","message":{"id":"msg_30","usage":{"input_tokens":"many","output_tokens":1}}}
+this line is not json but says "usage"
+{"type":"assistant","requestId":"req_31","message":{"id":"msg_31","usage":{"input_tokens":2,"output_tokens":3,"cache_creation_input_tokens":4,"cache_read_input_tokens":5}}}
+{"type":"assistant","message":{"usage":{"input_tokens":9,"output_tokens":9}}}

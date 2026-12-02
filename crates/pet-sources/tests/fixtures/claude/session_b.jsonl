@@ -1,0 +1,2 @@
+{"type":"user","sessionId":"sess-b","message":{"role":"user","content":"another synthetic prompt"}}
+{"type":"assistant","sessionId":"sess-b","requestId":"req_10","message":{"id":"msg_10","role":"assistant","content":[{"type":"text","text":"reply"}],"usage":{"input_tokens":7,"output_tokens":3,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}
