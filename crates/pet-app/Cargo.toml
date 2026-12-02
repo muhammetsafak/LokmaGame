@@ -1,11 +1,12 @@
 [package]
 name = "pet-app"
-description = "Desktop pet host: persistence, startup and (later) window, tray and threads."
+description = "Desktop pet host: persistence, startup, engine and sensor threads, window, tray and game UI."
 version.workspace = true
 edition.workspace = true
-# `File::try_lock` (single-instance lock) is stable since 1.89; this is higher
-# than the workspace floor of 1.85 on purpose, to avoid an extra locking crate.
-rust-version = "1.89"
+# Higher than the workspace floor of 1.85 on purpose: `eframe` 0.38 asks for
+# 1.95 (and `tray-icon` 0.27 for 1.92); `File::try_lock` (single-instance
+# lock) needs 1.89.
+rust-version = "1.95"
 publish.workspace = true
 
 [lib]
@@ -19,11 +20,33 @@ path = "src/main.rs"
 [dependencies]
 pet-core = { path = "../pet-core" }
 pet-sources = { path = "../pet-sources" }
-# Headless run only: Ctrl+C asks the engine for its final save.
+# `--headless` only: Ctrl+C asks the engine for its final save.
 ctrlc = "3"
 directories = "6"
+# Window and drawing (ADR-001). No wgpu, no accesskit: the glow backend keeps the
+# idle footprint small and the app draws everything with egui shapes.
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
 tempfile = "3"
+
+# Windows and macOS: native tray backends.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tray-icon = "0.27"
+
+# Linux: pure D-Bus StatusNotifierItem backend (ksni); no GTK / appindicator.
+[target.'cfg(target_os = "linux")'.dependencies]
+tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
+# The winit that eframe uses; only needed to force the X11 backend (ADR-002).
+winit = { version = "0.30", default-features = false, features = ["x11", "wayland"] }
+
+# Monitor work areas (to pull a saved window position back onto a screen) and
+# the parent console (the binary is a GUI program, see `main.rs`).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Console",
+] }

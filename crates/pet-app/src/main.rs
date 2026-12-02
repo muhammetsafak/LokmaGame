@@ -1,10 +1,20 @@
 //! Entry point.
 //!
+//! On Windows the binary is built for the GUI subsystem, so double-clicking it
+//! (or an autostart entry) opens the pet and no console window. The terminal
+//! modes (`--diagnose`, `--headless`, usage errors) attach to the console of the
+//! program that started them; see [`console`].
+//!
+//! - `virtualgame`: the desktop pet: a transparent always-on-top window with a
+//!   tray icon, backed by the engine and the sensors.
 //! - `virtualgame --diagnose`: loads the state, scans once, prints a JSON
 //!   summary, saves and exits. No window.
-//! - `virtualgame`: runs the engine and the sensors until Ctrl+C. The window
-//!   and tray arrive in a later phase.
+//! - `virtualgame --headless`: runs the engine and the sensors without a
+//!   window until Ctrl+C.
 
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -13,31 +23,137 @@ use pet_app::diagnose;
 use pet_app::engine::{OpenError, Runtime, RuntimeConfig};
 use pet_app::paths::DataPaths;
 use pet_app::startup::StartupError;
+use pet_app::ui::{self, UiOptions};
 use pet_core::Rules;
 use pet_sources::{system_idle_source, system_usage_providers};
 
-const USAGE: &str = "usage: virtualgame [--diagnose]";
+const USAGE: &str = "usage: virtualgame [--diagnose | --headless]
+       virtualgame [--start-hidden] [--exit-after <seconds>] [--screenshot <file.ppm> [--with-menu]]";
+
+/// Output for the terminal modes.
+///
+/// A GUI-subsystem Windows program has no console. When it is started from a
+/// terminal, `AttachConsole` joins that terminal; if the terminal did not hand
+/// down redirected output handles, stdout and stderr are pointed at the console
+/// buffer. Redirected handles (a pipe or a file) are left alone. Started from
+/// Explorer there is nothing to attach to and output goes nowhere, which is
+/// right for the window mode.
+///
+/// Caveat of the GUI subsystem: `cmd` and PowerShell do not wait for the
+/// program, so the prompt may come back before the output (use
+/// `start /wait` or `| Out-Host` to wait). `cargo run` and pipes wait as usual.
+#[cfg(windows)]
+mod console {
+    use std::fs::OpenOptions;
+    use std::os::windows::io::IntoRawHandle;
+    use std::sync::Once;
+
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+        SetStdHandle,
+    };
+
+    pub fn attach() {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            // SAFETY: no pointers; fails harmlessly when there is no parent
+            // console.
+            unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+            for std_handle in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+                // SAFETY: plain queries and a handle we own and hand over.
+                let current = unsafe { GetStdHandle(std_handle) };
+                if !current.is_null() && current != INVALID_HANDLE_VALUE {
+                    continue; // already redirected or inherited
+                }
+                if let Ok(console) = OpenOptions::new().write(true).open("CONOUT$") {
+                    // The handle stays open for the life of the process.
+                    unsafe { SetStdHandle(std_handle, console.into_raw_handle()) };
+                }
+            }
+        });
+    }
+}
+
+#[cfg(not(windows))]
+mod console {
+    pub fn attach() {}
+}
+
+/// What the command line asks for.
+#[derive(Debug)]
+enum Mode {
+    Window(UiOptions),
+    Headless,
+    Diagnose,
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.as_slice() {
-        [] => run_headless(),
-        [flag] if flag == "--diagnose" => run_diagnose(),
-        _ => {
-            eprintln!("virtualgame: unrecognized arguments\n{USAGE}");
+    match parse_args(&args) {
+        Ok(Mode::Window(options)) => run_window(options),
+        Ok(Mode::Headless) => {
+            console::attach();
+            run_headless()
+        }
+        Ok(Mode::Diagnose) => {
+            console::attach();
+            run_diagnose()
+        }
+        Err(message) => {
+            console::attach();
+            eprintln!("virtualgame: {message}\n{USAGE}");
             ExitCode::from(2)
         }
     }
 }
 
+fn parse_args(args: &[String]) -> Result<Mode, String> {
+    match args {
+        [flag] if flag == "--diagnose" => return Ok(Mode::Diagnose),
+        [flag] if flag == "--headless" => return Ok(Mode::Headless),
+        _ => {}
+    }
+    let mut options = UiOptions::default();
+    let mut iter = args.iter();
+    while let Some(flag) = iter.next() {
+        match flag.as_str() {
+            "--start-hidden" => options.start_hidden = true,
+            "--with-menu" => options.screenshot_menu = true,
+            "--exit-after" => {
+                let value = iter
+                    .next()
+                    .ok_or("--exit-after needs a number of seconds")?;
+                let seconds: f64 = value
+                    .parse()
+                    .ok()
+                    .filter(|s: &f64| s.is_finite() && *s >= 0.0)
+                    .ok_or_else(|| format!("not a number of seconds: {value}"))?;
+                options.exit_after = Some(Duration::from_secs_f64(seconds));
+            }
+            "--screenshot" => {
+                let value = iter.next().ok_or("--screenshot needs a file name")?;
+                options.screenshot = Some(PathBuf::from(value));
+            }
+            other => return Err(format!("unrecognized argument: {other}")),
+        }
+    }
+    if options.screenshot_menu && options.screenshot.is_none() {
+        return Err("--with-menu only makes sense with --screenshot".to_owned());
+    }
+    Ok(Mode::Window(options))
+}
+
 fn resolve_paths() -> Result<DataPaths, ExitCode> {
     DataPaths::resolve().map_err(|err| {
+        console::attach();
         eprintln!("virtualgame: {err}");
         ExitCode::FAILURE
     })
 }
 
 fn report_open_error(err: &OpenError) -> ExitCode {
+    console::attach();
     match err {
         OpenError::Startup(StartupError::AlreadyRunning) => {
             eprintln!("virtualgame: another instance is already running");
@@ -67,22 +183,40 @@ fn run_diagnose() -> ExitCode {
     }
 }
 
-fn run_headless() -> ExitCode {
-    let paths = match resolve_paths() {
-        Ok(paths) => paths,
-        Err(code) => return code,
-    };
-    let rules = Rules::default();
+/// Starts the game (state files, engine thread, sensors).
+fn start_runtime(rules: &Rules) -> Result<Runtime, ExitCode> {
+    let paths = resolve_paths()?;
     let idle = system_idle_source(Duration::from_millis(rules.idle_threshold_ms));
-    let runtime = match Runtime::start(
+    Runtime::start(
         &paths,
-        rules,
+        rules.clone(),
         idle,
         system_usage_providers(),
         RuntimeConfig::default(),
-    ) {
+    )
+    .map_err(|err| report_open_error(&err))
+}
+
+fn run_window(options: UiOptions) -> ExitCode {
+    let rules = Rules::default();
+    let runtime = match start_runtime(&rules) {
         Ok(runtime) => runtime,
-        Err(err) => return report_open_error(&err),
+        Err(code) => return code,
+    };
+    match ui::run(runtime, rules, options) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            console::attach();
+            eprintln!("virtualgame: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_headless() -> ExitCode {
+    let runtime = match start_runtime(&Rules::default()) {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
     };
 
     let (stop_tx, stop_rx) = mpsc::channel::<()>();

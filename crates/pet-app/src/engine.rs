@@ -64,6 +64,10 @@ pub enum Command {
     Rest,
     /// The window moved (logical pixels). Non-finite values are ignored.
     SetWindowPosition(WindowPosition),
+    /// Write whatever is unsaved (pet and cursors, in the usual order and
+    /// step) without waiting for the debounce. Nothing is written when nothing
+    /// is dirty, and a state file from a newer version is still never touched.
+    SaveNow,
     /// Save and stop the engine thread.
     Shutdown,
 }
@@ -264,6 +268,8 @@ pub struct Engine {
     cursors: CursorsFile,
     pet_dirty: bool,
     cursors_dirty: bool,
+    /// A [`Command::SaveNow`] is waiting for the end of the current message.
+    save_requested: bool,
     last_save_attempt_ms: i64,
     save_debounce_ms: i64,
     last_save_error: Option<String>,
@@ -300,6 +306,7 @@ impl Engine {
             cursors: parts.cursors,
             pet_dirty: false,
             cursors_dirty: false,
+            save_requested: false,
             last_save_attempt_ms: parts.opened_at_ms,
             save_debounce_ms: i64::try_from(debounce.as_millis()).unwrap_or(i64::MAX),
             last_save_error: None,
@@ -548,6 +555,11 @@ impl Engine {
     fn apply_command(&mut self, command: Command) -> Flow {
         let (action, result) = match command {
             Command::Shutdown => return Flow::Stop,
+            Command::SaveNow => {
+                // Saved by `maybe_save` once the whole message is applied.
+                self.save_requested = true;
+                return Flow::Continue;
+            }
             Command::SetWindowPosition(position) => {
                 if position.x.is_finite()
                     && position.y.is_finite()
@@ -572,12 +584,13 @@ impl Engine {
     }
 
     fn maybe_save(&mut self, now_ms: i64) {
+        let requested = std::mem::take(&mut self.save_requested);
         if !self.is_dirty() {
             return;
         }
         let since = now_ms.saturating_sub(self.last_save_attempt_ms);
         // `since < 0`: the clock went backwards; do not wait for it to catch up.
-        if since >= self.save_debounce_ms || since < 0 {
+        if requested || since >= self.save_debounce_ms || since < 0 {
             self.save(now_ms, false);
         }
     }

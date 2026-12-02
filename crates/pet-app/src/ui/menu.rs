@@ -1,0 +1,103 @@
+//! The right-click menu: care actions, hide and quit.
+//!
+//! It is an egui menu popup, so Escape closes it, the arrow keys move through
+//! it and Enter activates the focused item. It returns the user's choice; what
+//! happens next is `ui/mod.rs`'s business.
+
+use eframe::egui::{Button, Popup, PopupAnchor, Pos2, Response, SetOpenCommand, Ui};
+
+/// What the user picked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Feed,
+    Play,
+    Rest,
+    Hide,
+    Quit,
+}
+
+/// What the menu needs to know to label and enable its items.
+#[derive(Debug, Clone, Copy)]
+pub struct MenuModel {
+    pub points: u64,
+    pub feed_cost: u64,
+    pub play_cost: u64,
+    pub rest_cost: u64,
+    /// Hiding is only offered when the tray can bring the window back.
+    pub can_hide: bool,
+}
+
+/// How the menu is asked to open or close this frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Request {
+    /// Open now, at the anchor (a secondary click, or the keyboard).
+    Open,
+    /// Leave as is.
+    Keep,
+}
+
+/// Shows the menu anchored to `anchor` (the last place it was opened at) and
+/// returns the item picked this frame, if any.
+pub fn show(
+    response: &Response,
+    anchor: Pos2,
+    request: Request,
+    model: MenuModel,
+) -> Option<Choice> {
+    let open = match request {
+        Request::Open => Some(SetOpenCommand::Bool(true)),
+        Request::Keep => None,
+    };
+    Popup::menu(response)
+        .open_memory(open)
+        .anchor(PopupAnchor::Position(anchor))
+        .accessible_name("Evcil hayvan menüsü")
+        .show(|ui| items(ui, model))
+        .and_then(|inner| inner.inner)
+}
+
+fn items(ui: &mut Ui, model: MenuModel) -> Option<Choice> {
+    ui.set_min_width(168.0);
+    let mut picked = None;
+
+    let care = [
+        ("Besle", model.feed_cost, Choice::Feed),
+        ("Oyna", model.play_cost, Choice::Play),
+        ("Dinlendir", model.rest_cost, Choice::Rest),
+    ];
+    for (label, cost, choice) in care {
+        let affordable = model.points >= cost;
+        let response = ui.add_enabled(affordable, Button::new(format!("{label}  ({cost} puan)")));
+        let response = if affordable {
+            response
+        } else {
+            response.on_disabled_hover_text(format!(
+                "Yetersiz puan: {cost} gerekli, {} var",
+                model.points
+            ))
+        };
+        if response.clicked() {
+            picked = Some(choice);
+        }
+    }
+
+    ui.separator();
+
+    let hide = ui.add_enabled(model.can_hide, Button::new("Gizle"));
+    let hide = if model.can_hide {
+        hide
+    } else {
+        hide.on_disabled_hover_text("Tepsi simgesi kullanılamıyor, pencere geri getirilemezdi")
+    };
+    if hide.clicked() {
+        picked = Some(Choice::Hide);
+    }
+    if ui.add(Button::new("Çık")).clicked() {
+        picked = Some(Choice::Quit);
+    }
+
+    if picked.is_some() {
+        ui.close();
+    }
+    picked
+}

@@ -491,6 +491,125 @@ fn save_now_writes_the_pet_even_when_nothing_changed() {
     assert_eq!(read_json(&paths.pet_file())["saved_at"], T0 + 5_000);
 }
 
+#[test]
+fn save_now_command_writes_pet_and_cursors_without_waiting_for_the_debounce() {
+    let (_dir, paths) = setup();
+    let mut opened = open(&paths, T0);
+
+    opened.engine.handle(
+        sensor(usage_event(
+            usage(10_000, 0, 0, 0),
+            Some(json!({ "scans_credited": 1 })),
+        )),
+        T0 + 1_000,
+    );
+    assert!(opened.engine.is_dirty());
+    assert!(!paths.pet_file().exists(), "saved before it was asked to");
+
+    opened
+        .engine
+        .handle(Message::Command(Command::SaveNow), T0 + 2_000);
+
+    assert!(!opened.engine.is_dirty());
+    assert_eq!(read_json(&paths.pet_file())["pet"]["points"], 10);
+    assert_eq!(
+        read_json(&paths.cursors_file())["providers"]["fake"]["scans_credited"],
+        1
+    );
+    let snapshot = opened.engine.snapshot();
+    assert_eq!(snapshot.storage.last_saved_at_ms, Some(T0 + 2_000));
+    assert!(snapshot.storage.last_save_error.is_none());
+}
+
+#[test]
+fn save_now_command_after_a_care_action_and_a_move_saves_both() {
+    let (_dir, paths) = setup();
+    let mut opened = open(&paths, T0);
+    opened
+        .engine
+        .handle(sensor(usage_event(usage(20_000, 0, 0, 0), None)), T0);
+    opened.engine.tick(T0 + 31_000); // the points reach the disk through the debounce
+
+    let position = WindowPosition { x: 12.0, y: 34.0 };
+    opened
+        .engine
+        .handle(Message::Command(Command::Feed), T0 + 32_000);
+    opened.engine.handle(
+        Message::Command(Command::SetWindowPosition(position)),
+        T0 + 32_000,
+    );
+    assert_eq!(
+        read_json(&paths.pet_file())["pet"]["points"],
+        20,
+        "still debounced"
+    );
+
+    opened
+        .engine
+        .handle(Message::Command(Command::SaveNow), T0 + 32_500);
+    let saved = read_json(&paths.pet_file());
+    assert_eq!(saved["pet"]["points"], 10);
+    assert_eq!(saved["window_position"]["x"], 12.0);
+    assert_eq!(saved["window_position"]["y"], 34.0);
+}
+
+#[test]
+fn save_now_command_with_nothing_unsaved_writes_nothing() {
+    let (_dir, paths) = setup();
+    let mut opened = open(&paths, T0);
+    opened
+        .engine
+        .handle(Message::Command(Command::SaveNow), T0 + 5_000);
+    assert!(!paths.pet_file().exists());
+    assert!(!paths.cursors_file().exists());
+    // The request does not linger: a later change still waits for the debounce.
+    opened
+        .engine
+        .handle(sensor(usage_event(usage(5_000, 0, 0, 0), None)), T0 + 6_000);
+    assert!(!paths.pet_file().exists());
+}
+
+#[test]
+fn save_now_command_in_read_only_mode_leaves_the_newer_file_alone() {
+    let (_dir, paths) = setup();
+    fs::create_dir_all(paths.dir()).unwrap();
+    let future = br#"{"schema_version": 99}"#;
+    fs::write(paths.pet_file(), future).unwrap();
+
+    let mut opened = open(&paths, T0);
+    opened
+        .engine
+        .handle(sensor(usage_event(usage(5_000, 0, 0, 0), None)), T0);
+    opened
+        .engine
+        .handle(Message::Command(Command::SaveNow), T0 + 1_000);
+    assert_eq!(fs::read(paths.pet_file()).unwrap(), future);
+    assert!(opened.engine.snapshot().storage.last_save_error.is_none());
+}
+
+#[test]
+fn save_now_command_on_a_failing_disk_keeps_the_state_and_retries_later() {
+    let (_dir, paths) = setup();
+    let mut opened = open(&paths, T0);
+    let blocker = paths.dir().join("pet.json.tmp");
+    fs::create_dir(&blocker).unwrap();
+
+    opened
+        .engine
+        .handle(sensor(usage_event(usage(7_000, 0, 0, 0), None)), T0);
+    opened
+        .engine
+        .handle(Message::Command(Command::SaveNow), T0 + 1_000);
+    let snapshot = opened.engine.snapshot();
+    assert!(snapshot.storage.last_save_error.is_some());
+    assert_eq!(snapshot.points, 7);
+    assert!(opened.engine.is_dirty());
+
+    fs::remove_dir(&blocker).unwrap();
+    opened.engine.tick(T0 + 32_000);
+    assert_eq!(read_json(&paths.pet_file())["pet"]["points"], 7);
+}
+
 // ---------------------------------------------------------------------------
 // Cursors follow the engine, never the scan
 // ---------------------------------------------------------------------------
