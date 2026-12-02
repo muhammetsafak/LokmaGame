@@ -1,0 +1,142 @@
+name: Release
+
+# A tag `vX.Y.Z` builds one artefact per platform, each on its own runner (no
+# cross-compiling), and attaches them to a DRAFT release. A person reads the
+# draft and publishes it. The MVP is unsigned (ADR-007): macOS gets an ad-hoc
+# signature (needed for Apple silicon to run the app at all), Windows gets none.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify-tag:
+    name: Tag matches the crate version
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Compare
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if ! grep -q "^version = \"${version}\"$" Cargo.toml; then
+            echo "tag ${GITHUB_REF_NAME} does not match [workspace.package] version in Cargo.toml" >&2
+            exit 1
+          fi
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: verify-tag
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # Older Ubuntu LTS: the binary runs on every distribution at least
+          # as new as its glibc.
+          - name: linux-x86_64
+            os: ubuntu-22.04
+            rustflags: ""
+          # The C runtime is linked statically so the .exe needs no Visual C++
+          # redistributable: it is the only file a user has to copy.
+          - name: windows-x86_64
+            os: windows-latest
+            rustflags: "-C target-feature=+crt-static"
+          - name: macos-arm64
+            os: macos-latest
+            rustflags: ""
+          - name: macos-x86_64
+            os: macos-15-intel
+            rustflags: ""
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # No build cache here: what gets shipped is built from a cold target
+      # directory, so nothing a CI run left behind can end up in a release.
+      # Third-party actions are pinned to a commit (the tag is in the comment).
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Build
+        run: cargo build --release --locked -p pet-app
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          name="virtualgame-${version}-${{ matrix.name }}"
+          mkdir -p "dist/${name}"
+          cp target/release/virtualgame "dist/${name}/"
+          cp packaging/linux/virtualgame.desktop README.md "dist/${name}/"
+          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+          rm -rf "dist/${name}"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $name = "virtualgame-$version-${{ matrix.name }}"
+          New-Item -ItemType Directory -Path "dist/$name" | Out-Null
+          Copy-Item target/release/virtualgame.exe, README.md -Destination "dist/$name"
+          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
+          Remove-Item -Recurse "dist/$name"
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          name="virtualgame-${version}-${{ matrix.name }}"
+          app="dist/${name}/VirtualGame.app"
+          mkdir -p "${app}/Contents/MacOS"
+          cp target/release/virtualgame "${app}/Contents/MacOS/virtualgame"
+          sed "s/__VERSION__/${version}/g" packaging/macos/Info.plist > "${app}/Contents/Info.plist"
+          cp README.md "dist/${name}/"
+          # Ad-hoc signature ("-"): no identity, no notarization.
+          codesign --force --deep --sign - "${app}"
+          codesign --verify --deep --strict "${app}"
+          ditto -c -k --keepParent "dist/${name}" "dist/${name}.zip"
+          rm -rf "dist/${name}"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  draft-release:
+    name: Draft release
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --draft --verify-tag --generate-notes \
+            --title "VirtualGame ${GITHUB_REF_NAME}" \
+            --notes "Unsigned build: Windows SmartScreen and macOS Gatekeeper will warn on first start. See the README, section Installing."

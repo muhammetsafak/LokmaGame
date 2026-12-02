@@ -31,11 +31,12 @@ use eframe::egui::{
 };
 use pet_core::Rules;
 
+use crate::autostart::{Autostart, AutostartError};
 use crate::engine::{ActionRecord, Command, Runtime, Snapshot, StorageStatus};
 use crate::store::LoadSource;
 use character::{Expression, Look, REACTION_SECONDS, Reaction};
 use hud::{ToastKind, Warning};
-use menu::{Choice, MenuModel, Request};
+use menu::{AutostartItem, Choice, MenuModel, Request};
 use tray::{Tray, TrayCommand};
 use window::PositionTracker;
 
@@ -168,6 +169,15 @@ struct PetApp {
     /// A menu opening requested by something other than the pointer.
     menu_open_requested: bool,
 
+    /// The login-start entry; `None` when this system has no usable one.
+    autostart: Option<Autostart>,
+    /// What the entry looked like the last time it was read (when the menu
+    /// opened or after a change); `None` when it could not be read.
+    autostart_enabled: Option<bool>,
+    /// The app runs from a macOS App Translocation copy (see
+    /// [`AutostartError::Translocated`]).
+    autostart_needs_install: bool,
+
     shot_requested: bool,
     shot_done: Arc<AtomicBool>,
 }
@@ -198,8 +208,17 @@ impl PetApp {
         });
         let seen_action_seq = snapshot.last_action.map_or(0, |record| record.seq);
         let visible = !options.start_hidden;
+        let mut autostart_needs_install = false;
+        let autostart = match Autostart::system() {
+            Ok(autostart) => Some(autostart),
+            Err(err) => {
+                autostart_needs_install = matches!(err, AutostartError::Translocated(_));
+                eprintln!("virtualgame: {err}");
+                None
+            }
+        };
 
-        Self {
+        let mut app = Self {
             runtime: Some(runtime),
             rules,
             options,
@@ -216,9 +235,14 @@ impl PetApp {
             active_until: now + ACTIVE_AFTER_INPUT,
             menu_anchor: Pos2::new(window::WINDOW_SIZE.x / 2.0, STAGE_HEIGHT / 2.0),
             menu_open_requested: false,
+            autostart,
+            autostart_enabled: None,
+            autostart_needs_install,
             shot_requested: false,
             shot_done: Arc::new(AtomicBool::new(false)),
-        }
+        };
+        app.refresh_autostart();
+        app
     }
 
     // -- commands to the engine and the window ------------------------------
@@ -253,6 +277,61 @@ impl PetApp {
 
     fn can_hide(&self) -> bool {
         self.tray.is_some()
+    }
+
+    // -- login start ----------------------------------------------------------
+
+    /// Re-reads the login entry; the user may have changed it in the system's
+    /// own settings since the last look.
+    fn refresh_autostart(&mut self) {
+        self.autostart_enabled =
+            self.autostart
+                .as_ref()
+                .and_then(|autostart| match autostart.is_enabled() {
+                    Ok(enabled) => Some(enabled),
+                    Err(err) => {
+                        eprintln!("virtualgame: {err}");
+                        None
+                    }
+                });
+    }
+
+    fn autostart_item(&self) -> AutostartItem {
+        if self.autostart_needs_install {
+            return AutostartItem::NeedsInstall;
+        }
+        match self.autostart_enabled {
+            None => AutostartItem::Unavailable,
+            Some(true) => AutostartItem::On,
+            Some(false) => AutostartItem::Off,
+        }
+    }
+
+    /// Applies the state the check box now shows.
+    fn set_autostart(&mut self, enabled: bool, now: Instant) {
+        let Some(autostart) = self.autostart.as_mut() else {
+            return;
+        };
+        match autostart.set_enabled(enabled) {
+            Ok(()) => {
+                self.autostart_enabled = Some(enabled);
+                let text = if enabled {
+                    "Açılışta başlatma açıldı"
+                } else {
+                    "Açılışta başlatma kapatıldı"
+                };
+                self.set_toast(text.to_owned(), ToastKind::Info, now);
+            }
+            Err(err) => {
+                eprintln!("virtualgame: {err}");
+                self.refresh_autostart();
+                self.set_toast(
+                    "Açılışta başlatma değiştirilemedi".to_owned(),
+                    ToastKind::Bad,
+                    now,
+                );
+            }
+        }
     }
 
     // -- per-frame bookkeeping ----------------------------------------------
@@ -499,11 +578,15 @@ impl eframe::App for PetApp {
                 );
             }
 
+            if request == Request::Open {
+                self.refresh_autostart();
+            }
             let model = MenuModel {
                 points: self.snapshot.points,
                 feed_cost: self.rules.feed.cost_points,
                 play_cost: self.rules.play.cost_points,
                 rest_cost: self.rules.rest.cost_points,
+                autostart: self.autostart_item(),
                 can_hide: self.can_hide(),
             };
             if let Some(choice) = menu::show(&response, self.menu_anchor, request, model) {
@@ -532,6 +615,7 @@ impl PetApp {
             Choice::Feed => self.send_and_save(Command::Feed),
             Choice::Play => self.send_and_save(Command::Play),
             Choice::Rest => self.send_and_save(Command::Rest),
+            Choice::SetAutostart(enabled) => self.set_autostart(enabled, Instant::now()),
             Choice::Hide => {
                 if self.can_hide() {
                     self.set_visible(ctx, false);

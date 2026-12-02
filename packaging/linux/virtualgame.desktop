@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=VirtualGame
+Comment=Desktop virtual pet
+Exec=virtualgame
+Terminal=false
+Categories=Game;
+StartupNotify=false

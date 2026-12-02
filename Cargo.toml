@@ -10,3 +10,13 @@ edition = "2024"
 # Edition 2024 needs 1.85; `u128::isqrt` needs 1.84.
 rust-version = "1.85"
 publish = false
+
+# Release builds favour size: the app is a small always-on widget and ships as
+# one self-contained binary per platform (ADR-007). `panic` stays at the default
+# `unwind` on purpose: the engine thread recovers from panics with
+# `catch_unwind`.
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

@@ -4,7 +4,7 @@
 //! it and Enter activates the focused item. It returns the user's choice; what
 //! happens next is `ui/mod.rs`'s business.
 
-use eframe::egui::{Button, Popup, PopupAnchor, Pos2, Response, SetOpenCommand, Ui};
+use eframe::egui::{Button, Checkbox, Popup, PopupAnchor, Pos2, Response, SetOpenCommand, Ui};
 
 /// What the user picked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,8 +12,22 @@ pub enum Choice {
     Feed,
     Play,
     Rest,
+    /// Set start-at-login to what the check box now shows.
+    SetAutostart(bool),
     Hide,
     Quit,
+}
+
+/// The start-at-login setting as the menu shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutostartItem {
+    /// The system's login list cannot be read or changed.
+    Unavailable,
+    /// A macOS app running from a temporary (translocated) copy: a login entry
+    /// would be dead after the next restart.
+    NeedsInstall,
+    On,
+    Off,
 }
 
 /// What the menu needs to know to label and enable its items.
@@ -23,6 +37,7 @@ pub struct MenuModel {
     pub feed_cost: u64,
     pub play_cost: u64,
     pub rest_cost: u64,
+    pub autostart: AutostartItem,
     /// Hiding is only offered when the tray can bring the window back.
     pub can_hide: bool,
 }
@@ -79,6 +94,28 @@ fn items(ui: &mut Ui, model: MenuModel) -> Option<Choice> {
         if response.clicked() {
             picked = Some(choice);
         }
+    }
+
+    ui.separator();
+
+    let available = !matches!(
+        model.autostart,
+        AutostartItem::Unavailable | AutostartItem::NeedsInstall
+    );
+    let mut checked = model.autostart == AutostartItem::On;
+    let autostart = ui.add_enabled(available, Checkbox::new(&mut checked, "Açılışta başlat"));
+    let autostart = if available {
+        autostart.on_hover_text("Bilgisayara giriş yapınca VirtualGame kendiliğinden açılır")
+    } else {
+        autostart.on_disabled_hover_text(match model.autostart {
+            AutostartItem::NeedsInstall => {
+                "Önce VirtualGame'i Applications klasörüne taşıyıp yeniden açın"
+            }
+            _ => "Bu sistemde açılışta başlatma ayarlanamıyor",
+        })
+    };
+    if autostart.changed() {
+        picked = Some(Choice::SetAutostart(checked));
     }
 
     ui.separator();

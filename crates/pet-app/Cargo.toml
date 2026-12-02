@@ -42,11 +42,14 @@ tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
 # The winit that eframe uses; only needed to force the X11 backend (ADR-002).
 winit = { version = "0.30", default-features = false, features = ["x11", "wayland"] }
 
-# Monitor work areas (to pull a saved window position back onto a screen) and
-# the parent console (the binary is a GUI program, see `main.rs`).
+# Monitor work areas (to pull a saved window position back onto a screen), the
+# parent console (the binary is a GUI program, see `main.rs`) and the `Run`
+# registry key (autostart).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
     "Win32_System_Console",
+    "Win32_System_Registry",
 ] }
