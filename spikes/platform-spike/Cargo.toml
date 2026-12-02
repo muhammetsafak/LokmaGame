@@ -1,0 +1,40 @@
+[package]
+name = "platform-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Throwaway F0 spike: transparent always-on-top eframe window + tray + OS idle time"
+
+# Empty table keeps this crate standalone even after a root workspace exists.
+[workspace]
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+
+# Windows and macOS: native tray backends.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tray-icon = "0.27"
+
+# Linux: pure D-Bus StatusNotifierItem backend (ksni); no GTK / appindicator needed.
+[target.'cfg(target_os = "linux")'.dependencies]
+tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
+# Same winit that eframe uses; only needed to force the X11 backend (ADR-002).
+winit = { version = "0.30", default-features = false, features = ["x11", "wayland"] }
+# XScreenSaver extension: ms since last user input (idle time).
+x11rb = { version = "0.13", features = ["screensaver"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+[profile.release]
+opt-level = 2
+lto = "thin"
