@@ -1,0 +1,26 @@
+[package]
+name = "pet-app"
+description = "Desktop pet host: persistence, startup and (later) window, tray and threads."
+version.workspace = true
+edition.workspace = true
+# `File::try_lock` (single-instance lock) is stable since 1.89; this is higher
+# than the workspace floor of 1.85 on purpose, to avoid an extra locking crate.
+rust-version = "1.89"
+publish.workspace = true
+
+[lib]
+name = "pet_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "virtualgame"
+path = "src/main.rs"
+
+[dependencies]
+pet-core = { path = "../pet-core" }
+directories = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
