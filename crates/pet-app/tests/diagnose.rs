@@ -187,6 +187,70 @@ fn diagnose_leaves_a_newer_state_file_alone_and_skips_the_scan() {
 }
 
 #[test]
+fn diagnose_shows_no_pet_values_when_pet_json_is_from_a_newer_version() {
+    let sandbox = Sandbox::new();
+    fs::create_dir_all(&sandbox.data).unwrap();
+    let future = br#"{"schema_version": 99, "points": 1234}"#;
+    fs::write(sandbox.data.join("pet.json"), future).unwrap();
+
+    let summary = sandbox.diagnose_binary();
+    assert_eq!(summary["state_load"], "future_version");
+    assert!(
+        summary["pet"].is_null(),
+        "default values must not be shown as real: {summary}"
+    );
+    assert_eq!(summary["pet_locked"]["reason"], "newer_save_version");
+    assert_eq!(summary["pet_locked"]["file_version"], 99);
+    assert_eq!(
+        summary["pet_locked"]["supported_version"],
+        pet_app::store::PetFile::SCHEMA_VERSION
+    );
+    assert!(
+        summary["pet_locked"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("99")
+    );
+    assert_eq!(summary["read_only"], true);
+    assert_eq!(summary["scanned"], false);
+    assert_eq!(summary["saved"], false);
+    assert_eq!(fs::read(sandbox.data.join("pet.json")).unwrap(), future);
+    let leftovers: Vec<_> = fs::read_dir(&sandbox.data)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains("corrupt") || name.contains("bak"))
+        .collect();
+    assert!(leftovers.is_empty(), "unexpected files: {leftovers:?}");
+}
+
+#[test]
+fn diagnose_output_for_an_unlocked_save_has_pet_values_and_no_lock_block() {
+    let sandbox = Sandbox::new();
+    sandbox.diagnose_binary();
+    let summary = sandbox.diagnose_binary();
+    assert_eq!(summary["state_load"], "primary");
+    assert!(summary.get("pet_locked").is_none());
+    let pet = summary["pet"].as_object().unwrap();
+    let mut keys: Vec<_> = pet.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "energy",
+            "happiness",
+            "hunger",
+            "level",
+            "points",
+            "token_remainder",
+            "xp"
+        ]
+    );
+    assert_eq!(pet["points"], 0);
+    assert_eq!(pet["level"], 1);
+    assert_eq!(pet["hunger"], 100);
+}
+
+#[test]
 fn the_library_call_works_with_explicit_sources() {
     let sandbox = Sandbox::new();
     let session = sandbox.session();

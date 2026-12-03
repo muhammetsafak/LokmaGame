@@ -7,6 +7,10 @@
 //!
 //! The summary never contains record contents, only counts, statuses and
 //! paths.
+//!
+//! When `pet.json` comes from a newer version (the game is locked, as in the
+//! window), no pet value is made up: `pet` is `null` and `pet_locked` says
+//! which version was found and which one this build supports.
 
 use std::cell::RefCell;
 
@@ -21,6 +25,7 @@ use crate::engine::{EngineConfig, OpenError, SensorEvent, load_label, open_engin
 use crate::paths::DataPaths;
 use crate::sensors::{SensorSink, SensorWorker, SinkClosed};
 use crate::startup::unix_now_ms;
+use crate::store::{LoadSource, PetFile};
 
 /// Collects what the sensors send, so it can be fed to the engine in order.
 #[derive(Default)]
@@ -101,7 +106,26 @@ pub fn run(
     let snapshot = engine.snapshot();
     let state = engine.state();
 
-    Ok(json!({
+    // A locked save file means the state above is the default, not the
+    // player's: report why instead of printing it as if it were real.
+    let locked = match &snapshot.storage.pet_load {
+        LoadSource::FutureVersion { found } => Some(*found),
+        _ => None,
+    };
+    let pet = match locked {
+        Some(_) => Value::Null,
+        None => json!({
+            "points": state.points,
+            "xp": state.xp,
+            "level": snapshot.level.level,
+            "hunger": state.need(Need::Hunger),
+            "happiness": state.need(Need::Happiness),
+            "energy": state.need(Need::Energy),
+            "token_remainder": state.token_remainder,
+        }),
+    };
+
+    let mut summary = json!({
         "data_dir": paths.dir().display().to_string(),
         "state_load": load_label(&snapshot.storage.pet_load),
         "cursors_load": load_label(&snapshot.storage.cursors_load),
@@ -110,18 +134,25 @@ pub fn run(
         "idle": idle_report,
         "providers": provider_reports,
         "token_points_earned": token_points,
-        "pet": {
-            "points": state.points,
-            "xp": state.xp,
-            "level": snapshot.level.level,
-            "hunger": state.need(Need::Hunger),
-            "happiness": state.need(Need::Happiness),
-            "energy": state.need(Need::Energy),
-            "token_remainder": state.token_remainder,
-        },
+        "pet": pet,
         "saved": snapshot.storage.last_save_error.is_none() && !snapshot.storage.read_only,
         "save_error": snapshot.storage.last_save_error,
-    }))
+    });
+    if let (Some(found), Some(object)) = (locked, summary.as_object_mut()) {
+        object.insert(
+            "pet_locked".to_owned(),
+            json!({
+                "reason": "newer_save_version",
+                "file_version": found,
+                "supported_version": PetFile::SCHEMA_VERSION,
+                "message": format!(
+                    "pet.json has schema_version {found}, this build supports {}; the file was left untouched and no pet values are shown",
+                    PetFile::SCHEMA_VERSION
+                ),
+            }),
+        );
+    }
+    Ok(summary)
 }
 
 fn activity_label(status: ActivityStatus) -> &'static str {
