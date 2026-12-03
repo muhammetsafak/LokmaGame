@@ -60,8 +60,10 @@ builds the four archives and creates a **draft** release. Then:
    secret `UPDATE_SIGNING_KEY` (`ssh-keygen -Y sign -n lokmagame-update`,
    writing `SHA256SUMS.txt.sig`) and checks the signature against
    `packaging/update-allowed-signers` before it creates the draft. The secret
-   must be an unencrypted OpenSSH ed25519 private key; without it the job fails
-   and no release is created.
+   is an OpenSSH ed25519 private key, and its passphrase goes in a second
+   secret, `UPDATE_SIGNING_KEY_PASSPHRASE` (leave it empty only for a key that
+   has no passphrase). If `UPDATE_SIGNING_KEY` is missing, or the key cannot
+   be read with the given passphrase, the job fails and no release is created.
 3. Read the draft, then publish it **as the latest release, not marked as a
    pre-release**. The app finds updates through GitHub's `releases/latest`
    alias, which ignores drafts and pre-releases: a release published as a

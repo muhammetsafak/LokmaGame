@@ -143,22 +143,40 @@ jobs:
       # armored SSHSIG over SHA256SUMS.txt in the namespace lokmagame-update.
       # The signature is checked against the key the app embeds before the
       # release is created, so a wrong or missing secret fails the job and no
-      # unsigned release comes out. The secret must be an unencrypted OpenSSH
-      # ed25519 private key: ssh-keygen cannot ask for a passphrase here.
+      # unsigned release comes out.
+      #
+      # UPDATE_SIGNING_KEY is an OpenSSH ed25519 private key and
+      # UPDATE_SIGNING_KEY_PASSPHRASE its passphrase (empty for a key that has
+      # none). Both only travel through the environment: the passphrase is
+      # handed to ssh-keygen by an SSH_ASKPASS helper that reads it from the
+      # environment, never as a command-line argument. It is used once, to
+      # strip the passphrase from a temporary copy of the key; the copy and the
+      # helper live in a 0700 directory that is removed when the step ends,
+      # whether it succeeded or not.
       - name: Sign checksums
         working-directory: dist
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          UPDATE_SIGNING_KEY_PASSPHRASE: ${{ secrets.UPDATE_SIGNING_KEY_PASSPHRASE }}
         run: |
           set -euo pipefail
           if [ -z "${UPDATE_SIGNING_KEY}" ]; then
             echo "secret UPDATE_SIGNING_KEY is not set: refusing to publish an unsigned release" >&2
             exit 1
           fi
-          key_file="$(mktemp "${RUNNER_TEMP:-/tmp}/update-signing-key.XXXXXX")"
-          trap 'rm -f "${key_file}"' EXIT
-          chmod 600 "${key_file}"
-          printf '%s\n' "${UPDATE_SIGNING_KEY}" | tr -d '\r' > "${key_file}"
+          work_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/update-signing.XXXXXX")"
+          trap 'rm -rf "${work_dir}"' EXIT
+          chmod 700 "${work_dir}"
+          key_file="${work_dir}/key"
+          askpass="${work_dir}/askpass"
+          (umask 077 && printf '%s\n' "${UPDATE_SIGNING_KEY}" | tr -d '\r' > "${key_file}")
+          printf '%s\n' '#!/bin/sh' 'printf "%s\n" "${UPDATE_SIGNING_KEY_PASSPHRASE}"' > "${askpass}"
+          chmod 700 "${askpass}"
+          if ! SSH_ASKPASS="${askpass}" SSH_ASKPASS_REQUIRE=force \
+              ssh-keygen -p -N "" -f "${key_file}" < /dev/null > /dev/null; then
+            echo "could not read the signing key: UPDATE_SIGNING_KEY is not a valid OpenSSH private key, or UPDATE_SIGNING_KEY_PASSPHRASE is empty or wrong" >&2
+            exit 1
+          fi
           ssh-keygen -Y sign -f "${key_file}" -n lokmagame-update SHA256SUMS.txt
           ssh-keygen -Y verify -f ../packaging/update-allowed-signers -I lokmagame-release \
             -n lokmagame-update -s SHA256SUMS.txt.sig < SHA256SUMS.txt
