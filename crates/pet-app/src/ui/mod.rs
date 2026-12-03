@@ -10,12 +10,15 @@
 //! The pet breathes, so something is always moving, but a desktop widget must
 //! cost next to nothing while nobody looks at it. While idle the UI repaints
 //! at [`CALM_FRAME`]; for a moment after any input, and while a reaction plays,
-//! at [`ACTIVE_FRAME`]. A hidden window repaints only when the tray (or an
-//! exit timer) wakes it.
+//! at [`ACTIVE_FRAME`]. A hidden window draws no frames; only the per-frame
+//! bookkeeping (`logic`) runs, and only when the tray or a timer wakes the app:
+//! the exit timer, the updater's timers and, while a tray icon exists, one slow
+//! timer ([`TRAY_REFRESH`]) so that the icon keeps following the pet's mood.
 
 mod character;
 mod hud;
 mod menu;
+mod sprite;
 mod tray;
 mod window;
 
@@ -53,6 +56,12 @@ const CALM_FRAME: Duration = Duration::from_millis(500);
 /// How long the fast frame rate lasts after the last input.
 const ACTIVE_AFTER_INPUT: Duration = Duration::from_millis(1500);
 
+/// How often a hidden window wakes up to look at the pet again, so that the
+/// tray icon follows its expression. The expression changes over minutes (a
+/// need running low), so this is far from time-critical and the wake-up is
+/// next to free.
+const TRAY_REFRESH: Duration = Duration::from_secs(30);
+
 /// How long a toast stays.
 const TOAST_SECONDS: f32 = 3.5;
 /// A start-up notice (recovered save file) stays longer.
@@ -75,10 +84,19 @@ const CARD_MARGIN: f32 = 8.0;
 pub(crate) mod theme {
     use eframe::egui::Color32;
 
+    // The pet's pixel-art palette (`sprite.rs`), shared by the character and
+    // the tray icon: body, its light and shade, a dark outline (readable on a
+    // light and on a dark taskbar), and the sad pet's blue-grey counterparts.
     pub const BODY: Color32 = Color32::from_rgb(255, 176, 104);
-    pub const BODY_SHADE: Color32 = Color32::from_rgb(176, 94, 46);
+    pub const BODY_LIGHT: Color32 = Color32::from_rgb(255, 204, 150);
+    pub const BODY_SHADE: Color32 = Color32::from_rgb(214, 126, 66);
+    pub const OUTLINE: Color32 = Color32::from_rgb(98, 50, 30);
     pub const BODY_SAD: Color32 = Color32::from_rgb(150, 170, 200);
-    pub const BODY_SAD_SHADE: Color32 = Color32::from_rgb(84, 100, 132);
+    pub const BODY_SAD_LIGHT: Color32 = Color32::from_rgb(190, 205, 226);
+    pub const BODY_SAD_SHADE: Color32 = Color32::from_rgb(112, 130, 164);
+    pub const OUTLINE_SAD: Color32 = Color32::from_rgb(48, 58, 88);
+    pub const SHINE: Color32 = Color32::from_rgb(255, 250, 240);
+    pub const SHADOW: Color32 = Color32::from_black_alpha(70);
     pub const BELLY: Color32 = Color32::from_rgb(255, 220, 176);
     pub const INNER_EAR: Color32 = Color32::from_rgb(255, 150, 150);
     pub const CHEEK: Color32 = Color32::from_rgb(255, 128, 128);
@@ -223,7 +241,8 @@ impl PetApp {
         saved: Option<crate::store::WindowPosition>,
     ) -> Self {
         apply_visuals(&cc.egui_ctx);
-        let tray = match Tray::new(&cc.egui_ctx) {
+        let snapshot = runtime.snapshot();
+        let tray = match Tray::new(&cc.egui_ctx, face(&snapshot, rules.need_max)) {
             Ok(tray) => Some(tray),
             Err(err) => {
                 eprintln!("lokmagame: the tray icon is unavailable: {err}");
@@ -231,7 +250,6 @@ impl PetApp {
             }
         };
 
-        let snapshot = runtime.snapshot();
         let now = Instant::now();
         let toast = storage_notice(&snapshot.storage).map(|(text, kind)| Toast {
             text,
@@ -462,6 +480,16 @@ impl PetApp {
         }
     }
 
+    /// Makes the tray icon show the pet's expression. Runs with every
+    /// bookkeeping pass, so it also works while the window is hidden; it only
+    /// touches the tray when the expression changed.
+    fn sync_tray_icon(&mut self) {
+        let expression = face(&self.snapshot, self.rules.need_max);
+        if let Some(tray) = self.tray.as_mut() {
+            tray.show_expression(expression);
+        }
+    }
+
     /// Follows the updater: refreshes the tray entry, tells the user about
     /// the download, a failed installation and the restart.
     fn follow_updater(&mut self, ctx: &egui::Context, now: Instant) {
@@ -682,34 +710,69 @@ impl PetApp {
 
     /// When the next frame is due, if one is needed at all.
     fn next_frame_in(&self, now: Instant) -> Option<Duration> {
-        let mut next: Option<Duration> = None;
-        let mut want = |duration: Duration| {
-            next = Some(next.map_or(duration, |current| current.min(duration)));
-        };
-        if self.visible {
-            let animating = self.reaction.is_some()
+        next_wake(&WakeInputs {
+            visible: self.visible,
+            animating: self.reaction.is_some()
                 || self.sparkles.is_some()
                 || now < self.active_until
-                || self.position.is_pending();
-            want(if animating { ACTIVE_FRAME } else { CALM_FRAME });
-        }
-        // Hidden: no frames of our own; the tray (or a timer) wakes the app.
-        if let Some(at) = self.restart_at {
-            want(at.saturating_duration_since(now));
-        }
-        if let Some(attempt) = &self.install_attempt
-            && !attempt.saw_progress
-        {
-            want(attempt.grace_left(now));
-        }
-        if let Some(limit) = self.options.exit_after {
-            want(limit.saturating_sub(now.duration_since(self.started)));
-        }
-        if self.options.screenshot.is_some() {
-            want(Duration::from_millis(100));
-        }
-        next
+                || self.position.is_pending(),
+            has_tray: self.tray.is_some(),
+            restart_in: self.restart_at.map(|at| at.saturating_duration_since(now)),
+            install_grace_in: self
+                .install_attempt
+                .as_ref()
+                .filter(|attempt| !attempt.saw_progress)
+                .map(|attempt| attempt.grace_left(now)),
+            exit_in: self
+                .options
+                .exit_after
+                .map(|limit| limit.saturating_sub(now.duration_since(self.started))),
+            screenshot: self.options.screenshot.is_some(),
+        })
     }
+}
+
+/// What decides when the app next needs to run.
+struct WakeInputs {
+    visible: bool,
+    /// Something moves (a reaction, sparkles, recent input, a window move).
+    animating: bool,
+    has_tray: bool,
+    restart_in: Option<Duration>,
+    install_grace_in: Option<Duration>,
+    exit_in: Option<Duration>,
+    screenshot: bool,
+}
+
+/// The soonest of the moments the app has to run, if any. A visible window
+/// wants frames; a hidden one wants none of its own, only the tray icon's slow
+/// refresh and the timers of the updater and the developer switches.
+fn next_wake(inputs: &WakeInputs) -> Option<Duration> {
+    let mut next: Option<Duration> = None;
+    let mut want = |duration: Duration| {
+        next = Some(next.map_or(duration, |current| current.min(duration)));
+    };
+    if inputs.visible {
+        want(if inputs.animating {
+            ACTIVE_FRAME
+        } else {
+            CALM_FRAME
+        });
+    } else if inputs.has_tray {
+        // Hidden: the tray (or a timer) wakes the app; this slow one keeps the
+        // tray icon's expression current.
+        want(TRAY_REFRESH);
+    }
+    for duration in [inputs.restart_in, inputs.install_grace_in, inputs.exit_in]
+        .into_iter()
+        .flatten()
+    {
+        want(duration);
+    }
+    if inputs.screenshot {
+        want(Duration::from_millis(100));
+    }
+    next
 }
 
 impl eframe::App for PetApp {
@@ -721,6 +784,7 @@ impl eframe::App for PetApp {
         self.follow_updater(ctx, now);
         self.restart_if_due(ctx, now);
         self.refresh_snapshot(now);
+        self.sync_tray_icon();
         self.expire_animations(now);
         self.track_input(ctx, now);
         self.track_position(ctx, now);
@@ -1106,6 +1170,62 @@ fn write_ppm(path: &std::path::Path, image: &egui::ColorImage) -> std::io::Resul
 
 #[cfg(test)]
 mod tests {
+
+    fn quiet(visible: bool, has_tray: bool) -> WakeInputs {
+        WakeInputs {
+            visible,
+            animating: false,
+            has_tray,
+            restart_in: None,
+            install_grace_in: None,
+            exit_in: None,
+            screenshot: false,
+        }
+    }
+
+    #[test]
+    fn a_hidden_window_with_a_tray_wakes_slowly_to_refresh_the_icon() {
+        assert_eq!(next_wake(&quiet(false, true)), Some(TRAY_REFRESH));
+        assert!(TRAY_REFRESH >= Duration::from_secs(10), "not a busy timer");
+    }
+
+    #[test]
+    fn a_hidden_window_without_a_tray_sleeps_until_something_wakes_it() {
+        assert_eq!(next_wake(&quiet(false, false)), None);
+    }
+
+    #[test]
+    fn a_visible_window_draws_calmly_or_actively() {
+        assert_eq!(next_wake(&quiet(true, true)), Some(CALM_FRAME));
+        let animating = WakeInputs {
+            animating: true,
+            ..quiet(true, true)
+        };
+        assert_eq!(next_wake(&animating), Some(ACTIVE_FRAME));
+        // Shown, the tray refresh adds nothing: frames already run.
+        assert!(CALM_FRAME < TRAY_REFRESH);
+    }
+
+    #[test]
+    fn the_soonest_timer_wins_also_while_hidden() {
+        let soon = Duration::from_secs(2);
+        let inputs = WakeInputs {
+            exit_in: Some(soon),
+            restart_in: Some(Duration::from_secs(5)),
+            ..quiet(false, true)
+        };
+        assert_eq!(next_wake(&inputs), Some(soon));
+        let timer_only = WakeInputs {
+            exit_in: Some(soon),
+            ..quiet(false, false)
+        };
+        assert_eq!(next_wake(&timer_only), Some(soon));
+        let shot = WakeInputs {
+            screenshot: true,
+            ..quiet(true, false)
+        };
+        assert_eq!(next_wake(&shot), Some(Duration::from_millis(100)));
+    }
     use super::*;
     use crate::store::LoadSource;
 

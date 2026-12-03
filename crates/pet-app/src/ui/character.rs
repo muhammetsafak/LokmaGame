@@ -1,4 +1,8 @@
-//! The pet, drawn with egui shapes (no image files).
+//! The pet, drawn as pixel art (no image files).
+//!
+//! The sprite itself lives in `sprite.rs`: a low-resolution grid that is scaled
+//! up here by a whole number of device pixels, drawn as flat, sharp-edged
+//! squares. Every movement is a whole number of sprite pixels.
 //!
 //! Everything here is a pure function of the snapshot, the clock and the
 //! running reaction: the face follows the pet's needs, the body breathes, and a
@@ -7,8 +11,9 @@
 
 use std::f32::consts::{PI, TAU};
 
-use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use eframe::egui::{Color32, Mesh, Painter, Pos2, Rect, Shape};
 
+use super::sprite::{self, Brows, Eyes, Face, Grid, Mouth, Pixel, Stamp};
 use super::theme;
 use crate::engine::{CareAction, Snapshot};
 use pet_core::Mood;
@@ -112,6 +117,84 @@ pub struct Look {
     pub sparkles: Option<f32>,
 }
 
+/// Size of one sprite pixel on screen, in points. It is rounded to the nearest
+/// whole number of device pixels (3 points are 4 pixels at a display scale of
+/// 1.25, for example, and never fewer than 1), so every sprite pixel is equally
+/// big and nothing blurs or leaves a seam.
+const CELL_POINTS: f32 = 3.0;
+/// The ground line, from the top of the stage.
+const GROUND: f32 = 160.0;
+/// Highest hop of the play reaction, in sprite pixels.
+const HOP_CELLS: f32 = 7.0;
+/// Widest sideways shake of the refusal, in sprite pixels.
+const SHAKE_CELLS: f32 = 2.0;
+
+/// Where the sprite grid sits on screen. Every coordinate is `origin + n * cell`
+/// computed the same way for both neighbours of an edge, so adjacent squares
+/// share bit-identical edges.
+struct Raster {
+    left: f32,
+    top: f32,
+    cell: f32,
+}
+
+impl Raster {
+    fn x(&self, column: i32) -> f32 {
+        self.left + column as f32 * self.cell
+    }
+
+    fn y(&self, row: i32) -> f32 {
+        self.top + row as f32 * self.cell
+    }
+
+    /// Adds a `width` x 1 run of sprite pixels at `(column, row)`.
+    fn run(&self, mesh: &mut Mesh, column: i32, row: i32, width: i32, colour: Color32) {
+        let rect = Rect::from_min_max(
+            Pos2::new(self.x(column), self.y(row)),
+            Pos2::new(self.x(column + width), self.y(row + 1)),
+        );
+        mesh.add_colored_rect(rect, colour);
+    }
+
+    /// Draws a whole grid, merging horizontal runs of one colour.
+    fn grid(&self, painter: &Painter, grid: &Grid, sad: bool) {
+        let mut mesh = Mesh::default();
+        for y in 0..grid.height() {
+            let row = grid.row(y);
+            let mut x = 0;
+            while x < row.len() {
+                let pixel = row[x];
+                let mut end = x + 1;
+                while end < row.len() && row[end] == pixel {
+                    end += 1;
+                }
+                if pixel != Pixel::Clear {
+                    self.run(
+                        &mut mesh,
+                        x as i32,
+                        y as i32,
+                        (end - x) as i32,
+                        sprite::colour(pixel, sad),
+                    );
+                }
+                x = end;
+            }
+        }
+        painter.add(Shape::mesh(mesh));
+    }
+
+    /// Draws a stamp with its top-left pixel at `(column, row)` (either may be
+    /// outside the grid), faded to `opacity`.
+    fn stamp(&self, painter: &Painter, stamp: &Stamp, column: i32, row: i32, opacity: f32) {
+        let mut mesh = Mesh::default();
+        for (x, y, pixel) in stamp.cells(false) {
+            let colour = sprite::colour(pixel, false).gamma_multiply(opacity);
+            self.run(&mut mesh, column + x as i32, row + y as i32, 1, colour);
+        }
+        painter.add(Shape::mesh(mesh));
+    }
+}
+
 /// Draws the pet into `stage` at time `time` (seconds).
 pub fn paint(painter: &Painter, stage: Rect, time: f64, look: &Look) {
     let expression = look.expression;
@@ -121,128 +204,103 @@ pub fn paint(painter: &Painter, stage: Rect, time: f64, look: &Look) {
     });
     let seconds = look.reaction.map_or(0.0, |(_, seconds)| seconds);
 
-    // Breathing: slower and shallower when the pet feels bad or rests.
-    let (period, depth) = match (expression, reaction) {
-        (_, Some(Reaction::Rest)) | (Expression::Sleepy, _) => (6.0, 0.06),
-        (Expression::Sad, _) => (5.0, 0.025),
-        _ => (4.0, 0.05),
+    // Breathing: slower and shallower when the pet feels bad or rests. The
+    // sprite breathes in by growing one pixel row taller at the top.
+    let (period, breathes_in_from) = match (expression, reaction) {
+        (_, Some(Reaction::Rest)) | (Expression::Sleepy, _) => (6.0, 0.4),
+        (Expression::Sad, _) => (5.0, 0.85),
+        _ => (4.0, 0.5),
     };
     let breath = ((time as f32 * TAU / period).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+    let mut lift = u32::from(breath >= breathes_in_from);
 
-    let centre_x = stage.center().x;
-    let ground = stage.top() + 160.0;
-
-    // Per-reaction body motion.
-    let mut hop = 0.0;
-    let mut shake = 0.0;
-    let mut squash = 0.0;
+    // Per-reaction body motion, in whole sprite pixels.
+    let mut hop = 0;
+    let mut shake = 0;
     match reaction {
         Some(Reaction::Play) => {
-            hop = (progress * PI * 3.0).sin().abs() * 20.0 * (1.0 - progress * 0.3)
+            hop = ((progress * PI * 3.0).sin().abs() * HOP_CELLS * (1.0 - progress * 0.3)).round()
+                as i32
         }
-        Some(Reaction::Refuse) => shake = (progress * PI * 6.0).sin() * 6.0 * (1.0 - progress),
-        Some(Reaction::Eat) => squash = (seconds * TAU * 2.5).sin() * 0.03,
+        Some(Reaction::Refuse) => {
+            shake = ((progress * PI * 6.0).sin() * SHAKE_CELLS * (1.0 - progress)).round() as i32
+        }
+        Some(Reaction::Eat) => lift = u32::from((seconds * TAU * 2.5).sin() > 0.0),
         _ => {}
     }
 
-    let rx = 54.0 * (1.0 - 0.015 * breath) * (1.0 + squash);
-    let ry = 46.0 * (1.0 + depth * breath) * (1.0 - squash);
-    let feet = 6.0;
-    let bottom = ground - feet - hop;
-    let centre = Pos2::new(centre_x + shake, bottom - ry);
+    // Place the grid on whole device pixels.
+    let ppp = painter.pixels_per_point();
+    let snap = |value: f32| (value * ppp).round() / ppp;
+    let cell = (CELL_POINTS * ppp).round().max(1.0) / ppp;
+    let width = sprite::CHARACTER_WIDTH as i32;
+    let height = sprite::CHARACTER_HEIGHT as i32;
+    let ground = snap(stage.top() + GROUND);
+    let left = snap(stage.center().x - (width / 2) as f32 * cell);
+    let raster = Raster {
+        left,
+        top: ground - height as f32 * cell,
+        cell,
+    };
+    let body = Raster {
+        left: raster.left + shake as f32 * cell,
+        top: raster.top - hop as f32 * cell,
+        cell,
+    };
+
+    let floor = Raster {
+        top: raster.top,
+        ..body
+    };
+    paint_shadow(painter, &floor, hop);
 
     let sad = expression == Expression::Sad;
-    let body = if sad { theme::BODY_SAD } else { theme::BODY };
-    let shade = if sad {
-        theme::BODY_SAD_SHADE
-    } else {
-        theme::BODY_SHADE
-    };
-    let outline = Stroke::new(2.5, shade);
+    let blinking = (time % 4.6) < 0.5;
+    let face = face_of(expression, look.reaction, blinking, time);
+    body.grid(painter, &sprite::character(lift, &face), sad);
 
-    // Shadow on the ground; smaller and lighter while the pet is in the air.
-    let air = (hop / 20.0).clamp(0.0, 1.0);
-    painter.add(Shape::ellipse_filled(
-        Pos2::new(centre_x + shake, ground),
-        Vec2::new(rx * (0.85 - 0.2 * air), 7.0 - 2.0 * air),
-        Color32::from_black_alpha((70.0 - 35.0 * air) as u8),
-    ));
-
-    // Ears.
-    for side in [-1.0, 1.0] {
-        let ear = Pos2::new(centre.x + side * rx * 0.62, centre.y - ry * 0.78);
-        painter.add(Shape::circle_filled(ear, 15.0, body));
-        painter.add(Shape::circle_stroke(ear, 15.0, outline));
-        painter.add(Shape::circle_filled(
-            ear + Vec2::new(0.0, 1.5),
-            7.5,
-            theme::INNER_EAR,
-        ));
-    }
-
-    // Feet.
-    for side in [-1.0, 1.0] {
-        let foot = Pos2::new(centre.x + side * rx * 0.42, bottom);
-        painter.add(Shape::ellipse_filled(foot, Vec2::new(14.0, 7.0), shade));
-    }
-
-    // Body and belly.
-    painter.add(Shape::ellipse_filled(centre, Vec2::new(rx, ry), body));
-    painter.add(Shape::ellipse_filled(
-        centre + Vec2::new(0.0, ry * 0.38),
-        Vec2::new(rx * 0.55, ry * 0.5),
-        theme::BELLY,
-    ));
-    painter.add(Shape::ellipse_stroke(centre, Vec2::new(rx, ry), outline));
-
-    // Cheeks.
-    if !sad {
-        for side in [-1.0, 1.0] {
-            painter.add(Shape::ellipse_filled(
-                centre + Vec2::new(side * rx * 0.6, ry * 0.18),
-                Vec2::new(8.0, 5.0),
-                theme::CHEEK,
-            ));
-        }
-    }
-
-    paint_face(painter, centre, rx, ry, time, look, seconds);
-
+    // Effects hang on the same pixel grid as the body they belong to.
     if let Some(seconds) = look.sparkles {
-        paint_sparkles(painter, centre, rx, ry, seconds);
+        paint_sparkles(painter, &body, seconds);
     }
     if reaction == Some(Reaction::Rest) || (expression == Expression::Sleepy && reaction.is_none())
     {
-        paint_zzz(painter, centre, rx, ry, time);
+        paint_zzz(painter, &body, time);
     }
 }
 
-fn paint_face(
-    painter: &Painter,
-    centre: Pos2,
-    rx: f32,
-    ry: f32,
-    time: f64,
-    look: &Look,
-    seconds: f32,
-) {
-    let ink = Stroke::new(2.5, theme::INK);
-    let reaction = look.reaction.map(|(reaction, _)| reaction);
-    let eye_y = centre.y - ry * 0.12;
-    let eye_dx = rx * 0.38;
-    let mouth = Pos2::new(centre.x, centre.y + ry * 0.34);
-
-    // A blink every few seconds, slow enough to survive the idle frame rate.
-    let blinking = (time % 4.6) < 0.5;
-
-    #[derive(Clone, Copy, PartialEq)]
-    enum Eyes {
-        Open,
-        Closed,
-        Cheerful,
-        Slits,
+/// A flat oval on the ground under the feet, three rows tall (the grid's last
+/// row and the two below it): smaller and lighter while the pet is in the air.
+/// `ground` is the grid as it stands on the floor, not hopping.
+fn paint_shadow(painter: &Painter, ground: &Raster, hop: i32) {
+    let (half, opacity) = match hop {
+        0 => (14, 1.0),
+        1..=3 => (12, 0.7),
+        _ => (10, 0.5),
+    };
+    let middle = (sprite::CHARACTER_WIDTH / 2) as i32;
+    let colour = theme::SHADOW.gamma_multiply(opacity);
+    let mut mesh = Mesh::default();
+    let last = sprite::CHARACTER_HEIGHT as i32 - 1;
+    for (row, half) in [(last, half - 3), (last + 1, half), (last + 2, half - 3)] {
+        ground.run(&mut mesh, middle - half, row, half * 2, colour);
     }
-    let eyes = match (reaction, look.expression) {
+    painter.add(Shape::mesh(mesh));
+}
+
+/// What the face shows, from the pet's expression, the running reaction (and
+/// how long it has played) and whether it is blinking.
+fn face_of(
+    expression: Expression,
+    reaction: Option<(Reaction, f32)>,
+    blinking: bool,
+    time: f64,
+) -> Face {
+    let (kind, seconds) = match reaction {
+        Some((kind, seconds)) => (Some(kind), seconds),
+        None => (None, 0.0),
+    };
+    let eyes = match (kind, expression) {
         (Some(Reaction::Rest), _) => Eyes::Closed,
         (Some(Reaction::Play | Reaction::Eat), _) => Eyes::Cheerful,
         (_, Expression::Sleepy) => Eyes::Slits,
@@ -250,158 +308,87 @@ fn paint_face(
         _ if blinking => Eyes::Closed,
         _ => Eyes::Open,
     };
-
-    for side in [-1.0, 1.0] {
-        let eye = Pos2::new(centre.x + side * eye_dx, eye_y);
-        match eyes {
-            Eyes::Open => {
-                painter.add(Shape::ellipse_filled(eye, Vec2::new(5.5, 7.5), theme::INK));
-                painter.add(Shape::circle_filled(
-                    eye + Vec2::new(-1.6, -2.6),
-                    2.0,
-                    Color32::WHITE,
-                ));
-            }
-            Eyes::Closed => {
-                painter.add(arc(eye, 6.0, 3.0, ink));
-            }
-            Eyes::Cheerful => {
-                painter.add(arc(eye, 6.0, -5.0, ink));
-            }
-            Eyes::Slits => {
-                painter.add(Shape::ellipse_filled(eye, Vec2::new(5.5, 2.4), theme::INK));
-            }
-        }
-
-        // Brows: raised inner ends read as worry or sorrow.
-        let brow = match look.expression {
-            Expression::Worried => Some(3.5),
-            Expression::Sad => Some(6.0),
-            _ => None,
-        };
-        if let Some(lift) = brow
-            && eyes != Eyes::Closed
-        {
-            let outer = Pos2::new(eye.x + side * 7.0, eye.y - 12.0);
-            let inner = Pos2::new(eye.x - side * 6.0, eye.y - 12.0 - lift);
-            painter.line_segment([outer, inner], Stroke::new(2.2, theme::INK));
-        }
-    }
-
-    // Tear for a sad pet.
-    if look.expression == Expression::Sad {
-        let drip = ((time as f32 * 0.8) % 1.0) * 10.0;
-        painter.add(Shape::ellipse_filled(
-            Pos2::new(centre.x - eye_dx - 2.0, eye_y + 11.0 + drip),
-            Vec2::new(2.6, 3.8),
-            theme::TEAR,
-        ));
-    }
-
-    // Mouth.
-    match (reaction, look.expression) {
+    // Brows: raised inner ends read as worry or sorrow.
+    let brows = match expression {
+        Expression::Worried if eyes != Eyes::Closed => Brows::Worried,
+        Expression::Sad if eyes != Eyes::Closed => Brows::Sad,
+        _ => Brows::None,
+    };
+    let mouth = match (kind, expression) {
         (Some(Reaction::Eat), _) => {
-            let open = 2.5 + 4.5 * (seconds * TAU * 2.5).sin().abs();
-            painter.add(Shape::ellipse_filled(
-                mouth,
-                Vec2::new(6.5, open),
-                theme::INK,
-            ));
+            let open = (seconds * TAU * 2.5).sin().abs();
+            Mouth::Chew(if open < 0.34 {
+                0
+            } else if open < 0.67 {
+                1
+            } else {
+                2
+            })
         }
-        (Some(Reaction::Refuse), _) => {
-            painter.add(arc(mouth + Vec2::new(0.0, 3.0), 7.0, -4.0, ink));
-        }
-        (Some(Reaction::Play), _) | (_, Expression::Happy) => {
-            painter.add(arc(mouth, 13.0, 8.0, ink));
-        }
-        (Some(Reaction::Rest), _) => {
-            painter.add(Shape::ellipse_stroke(mouth, Vec2::new(3.5, 2.5), ink));
-        }
-        (_, Expression::Calm) => {
-            painter.add(arc(mouth, 8.0, 4.0, ink));
-        }
-        (_, Expression::Worried) => {
-            painter.add(wobble(mouth, 8.0, ink));
-        }
-        (_, Expression::Sleepy) => {
-            painter.add(Shape::ellipse_stroke(mouth, Vec2::new(4.0, 3.0), ink));
-        }
-        (_, Expression::Sad) => {
-            painter.add(arc(mouth + Vec2::new(0.0, 4.0), 8.0, -5.0, ink));
-        }
+        (Some(Reaction::Refuse), _) => Mouth::Pout,
+        (Some(Reaction::Play), _) | (_, Expression::Happy) => Mouth::Smile,
+        (Some(Reaction::Rest), _) => Mouth::Ring,
+        (_, Expression::Calm) => Mouth::Calm,
+        (_, Expression::Worried) => Mouth::Wobble,
+        (_, Expression::Sleepy) => Mouth::Ring,
+        (_, Expression::Sad) => Mouth::Frown,
+    };
+    Face {
+        eyes,
+        brows,
+        mouth,
+        cheeks: expression != Expression::Sad,
+        // A sad pet cries: the tear drips down in four steps, once a second.
+        tear: (expression == Expression::Sad)
+            .then(|| (((time as f32 * 0.8) % 1.0) * 4.0).min(3.0) as u8),
     }
 }
 
-/// A parabola through `centre ± half_width`, bulging by `bulge` (positive
-/// bends down like a smile, negative like a frown) at the middle.
-fn arc(centre: Pos2, half_width: f32, bulge: f32, stroke: Stroke) -> Shape {
-    const STEPS: usize = 12;
-    let points = (0..=STEPS)
-        .map(|step| {
-            let t = step as f32 / STEPS as f32 * 2.0 - 1.0; // -1..=1
-            Pos2::new(centre.x + t * half_width, centre.y + bulge * (1.0 - t * t))
-        })
-        .collect();
-    Shape::line(points, stroke)
+/// The face of a pet at rest (no reaction, eyes open unless the expression
+/// closes them), for the tray icon.
+pub(super) fn resting_face(expression: Expression) -> Face {
+    face_of(expression, None, false, 0.0)
 }
 
-/// A small zig-zag, for an uneasy mouth.
-fn wobble(centre: Pos2, half_width: f32, stroke: Stroke) -> Shape {
-    const STEPS: usize = 6;
-    let points = (0..=STEPS)
-        .map(|step| {
-            let t = step as f32 / STEPS as f32 * 2.0 - 1.0;
-            let up = if step % 2 == 0 { -1.2 } else { 1.2 };
-            Pos2::new(centre.x + t * half_width, centre.y + up)
-        })
-        .collect();
-    Shape::line(points, stroke)
-}
-
-fn paint_sparkles(painter: &Painter, centre: Pos2, rx: f32, ry: f32, seconds: f32) {
+fn paint_sparkles(painter: &Painter, body: &Raster, seconds: f32) {
+    // Sparkles blink out in four steps rather than fading smoothly.
     let fade = (1.0 - seconds / (REACTION_SECONDS * 1.6)).clamp(0.0, 1.0);
     if fade <= 0.0 {
         return;
     }
-    let colour = theme::SPARKLE.gamma_multiply(fade);
+    let opacity = (fade * 4.0).ceil() / 4.0;
     let spots = [
         (-1.0_f32, -0.9_f32, 0.0_f32),
         (1.1, -0.7, 0.3),
         (-0.8, 0.2, 0.6),
         (0.9, 0.5, 0.15),
     ];
+    // Around the body, a little outside its oval.
+    let reach = sprite::BODY_RX + 5.1;
     for (dx, dy, phase) in spots {
-        let rise = seconds * 14.0;
-        let pulse = ((seconds * 5.0 + phase * TAU).sin() * 0.5 + 0.5) * 3.0 + 4.0;
-        let at = Pos2::new(centre.x + dx * (rx + 16.0), centre.y + dy * ry - rise * 0.5);
-        let stroke = Stroke::new(2.0, colour);
-        painter.line_segment(
-            [at - Vec2::new(pulse, 0.0), at + Vec2::new(pulse, 0.0)],
-            stroke,
-        );
-        painter.line_segment(
-            [at - Vec2::new(0.0, pulse), at + Vec2::new(0.0, pulse)],
-            stroke,
-        );
-        painter.circle_filled(at, 1.6, colour);
+        let rise = seconds * 2.3;
+        let large = (seconds * 5.0 + phase * TAU).sin() > 0.0;
+        let stamp = if large {
+            &sprite::SPARKLE_LARGE
+        } else {
+            &sprite::SPARKLE_SMALL
+        };
+        let x = sprite::BODY_CENTRE_X + dx * reach - stamp.width() as f32 / 2.0;
+        let y = sprite::BODY_CENTRE_Y + dy * sprite::BODY_RY - rise - stamp.height() as f32 / 2.0;
+        body.stamp(painter, stamp, x.round() as i32, y.round() as i32, opacity);
     }
 }
 
-fn paint_zzz(painter: &Painter, centre: Pos2, rx: f32, ry: f32, time: f64) {
+fn paint_zzz(painter: &Painter, body: &Raster, time: f64) {
     for index in 0..3 {
         let phase = ((time as f32 * 0.35) + index as f32 / 3.0) % 1.0;
-        let at = Pos2::new(
-            centre.x + rx * 0.7 + phase * 14.0,
-            centre.y - ry * 0.8 - phase * 26.0,
-        );
-        let alpha = (1.0 - phase).clamp(0.0, 1.0);
-        painter.text(
-            at,
-            Align2::CENTER_CENTER,
-            "z",
-            FontId::proportional(11.0 + phase * 7.0),
-            theme::ZZZ.gamma_multiply(alpha),
-        );
+        // Small, then bigger as it floats up and away.
+        let stamp = &sprite::ZZZ[((phase * 3.0) as usize).min(2)];
+        // Starts at the right edge of the sprite, level with the top of the ears.
+        let x = sprite::CHARACTER_WIDTH as f32 - 1.0 + phase * 5.0 - stamp.width() as f32 / 2.0;
+        let y = (sprite::EAR_Y - sprite::EAR_R).round() - phase * 8.7 - stamp.height() as f32 / 2.0;
+        let opacity = ((1.0 - phase) * 4.0).ceil() / 4.0;
+        body.stamp(painter, stamp, x.round() as i32, y.round() as i32, opacity);
     }
 }
 
@@ -410,6 +397,7 @@ mod tests {
     use super::*;
     use crate::engine::{ProviderState, StorageStatus};
     use crate::store::LoadSource;
+    use eframe::egui::Vec2;
     use pet_core::LevelProgress;
     use pet_sources::ActivityStatus;
 
@@ -490,16 +478,152 @@ mod tests {
         assert_eq!(Reaction::of_care(CareAction::Rest), Reaction::Rest);
     }
 
+    const EXPRESSIONS: [Expression; 5] = [
+        Expression::Happy,
+        Expression::Calm,
+        Expression::Worried,
+        Expression::Sleepy,
+        Expression::Sad,
+    ];
+
     #[test]
-    fn arcs_bulge_in_the_requested_direction() {
-        let smile = arc(Pos2::ZERO, 10.0, 4.0, Stroke::NONE);
-        let Shape::Path(path) = smile else {
-            panic!("an arc is a path")
-        };
-        let middle = path.points[path.points.len() / 2];
+    fn every_expression_has_its_own_resting_face() {
+        let faces: Vec<_> = EXPRESSIONS.map(resting_face).to_vec();
+        for (index, face) in faces.iter().enumerate() {
+            assert!(
+                !faces[..index].contains(face),
+                "{:?} looks like an earlier expression",
+                EXPRESSIONS[index]
+            );
+        }
+        // Sorrow is told by a tear, a frown and sad brows; a cheerful pet has none.
+        let sad = resting_face(Expression::Sad);
+        assert_eq!(sad.mouth, Mouth::Frown);
+        assert_eq!(sad.brows, Brows::Sad);
+        assert!(sad.tear.is_some() && !sad.cheeks);
+        let happy = resting_face(Expression::Happy);
+        assert!(happy.tear.is_none() && happy.cheeks && happy.brows == Brows::None);
+    }
+
+    #[test]
+    fn a_blink_closes_the_eyes_and_takes_the_brows_down() {
+        let open = face_of(Expression::Worried, None, false, 0.0);
+        assert_eq!((open.eyes, open.brows), (Eyes::Open, Brows::Worried));
+        let blink = face_of(Expression::Worried, None, true, 0.0);
+        assert_eq!((blink.eyes, blink.brows), (Eyes::Closed, Brows::None));
+    }
+
+    #[test]
+    fn reactions_override_the_expression() {
+        let eat = face_of(Expression::Sad, Some((Reaction::Eat, 0.1)), false, 0.0);
+        assert!(matches!(eat.mouth, Mouth::Chew(_)));
+        assert_eq!(eat.eyes, Eyes::Cheerful);
+        let rest = face_of(Expression::Calm, Some((Reaction::Rest, 0.5)), false, 0.0);
+        assert_eq!((rest.eyes, rest.mouth), (Eyes::Closed, Mouth::Ring));
+        let refuse = face_of(Expression::Happy, Some((Reaction::Refuse, 0.5)), false, 0.0);
+        assert_eq!(refuse.mouth, Mouth::Pout);
+    }
+
+    #[test]
+    fn the_tear_drips_down_in_whole_rows_and_starts_over() {
+        // One drip cycle is 1.25 s; sample it in 100 steps.
+        let rows: Vec<u8> = (0..100)
+            .map(|step| {
+                face_of(Expression::Sad, None, false, f64::from(step) * 0.0125)
+                    .tear
+                    .expect("a sad pet cries")
+            })
+            .collect();
+        assert_eq!(rows[0], 0, "a drip starts at the eye");
+        assert_eq!(rows[99], 3, "and ends three rows down");
         assert!(
-            middle.y > path.points[0].y,
-            "a positive bulge dips in the middle"
+            rows.windows(2).all(|pair| pair[0] <= pair[1]),
+            "it only falls"
         );
+        for row in 0..=3 {
+            assert!(rows.contains(&row), "row {row} is shown");
+        }
+        // The next cycle starts again from the eye.
+        let next = face_of(Expression::Sad, None, false, 1.25).tear;
+        assert_eq!(next, Some(0));
+    }
+
+    /// Paints into an off-screen context and returns the sprite-pixel squares
+    /// it drew, as `(min_x, min_y, max_x, max_y)` in points.
+    fn painted_squares(look: &Look, time: f64, ppp: f32) -> Vec<[f32; 4]> {
+        use eframe::egui::{self, Context, RawInput};
+        let ctx = Context::default();
+        let mut input = RawInput::default();
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(ppp);
+        let stage = Rect::from_min_size(Pos2::ZERO, Vec2::new(236.0, 176.0));
+        let mut output = ctx.run_pass(input, |ctx| {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            paint(&painter, stage, time, look);
+        });
+        output.textures_delta.clear();
+        let mut squares = Vec::new();
+        for clipped in &output.shapes {
+            if let Shape::Mesh(mesh) = &clipped.shape {
+                for triangle in mesh.indices.chunks(6) {
+                    let points: Vec<Pos2> = triangle
+                        .iter()
+                        .map(|&index| mesh.vertices[index as usize].pos)
+                        .collect();
+                    let min_x = points.iter().map(|p| p.x).fold(f32::MAX, f32::min);
+                    let max_x = points.iter().map(|p| p.x).fold(f32::MIN, f32::max);
+                    let min_y = points.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+                    let max_y = points.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+                    squares.push([min_x, min_y, max_x, max_y]);
+                }
+            }
+        }
+        squares
+    }
+
+    #[test]
+    fn every_edge_lies_on_a_device_pixel_at_any_display_scale() {
+        let look = Look {
+            expression: Expression::Happy,
+            reaction: Some((Reaction::Play, 0.4)),
+            sparkles: Some(0.3),
+        };
+        for ppp in [1.0, 1.25, 1.5, 2.0] {
+            let squares = painted_squares(&look, 1.7, ppp);
+            assert!(squares.len() > 50, "the pet is drawn");
+            for [min_x, min_y, max_x, max_y] in squares {
+                for edge in [min_x, min_y, max_x, max_y] {
+                    let device = edge * ppp;
+                    assert!(
+                        (device - device.round()).abs() < 0.01,
+                        "edge {edge} is not on a device pixel at {ppp}x"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_look_paints_without_panicking() {
+        for expression in EXPRESSIONS {
+            let reactions = [
+                None,
+                Some((Reaction::Eat, 0.3)),
+                Some((Reaction::Play, 0.7)),
+                Some((Reaction::Rest, 1.0)),
+                Some((Reaction::Refuse, 0.2)),
+            ];
+            for reaction in reactions {
+                let look = Look {
+                    expression,
+                    reaction,
+                    sparkles: reaction.map(|(_, seconds)| seconds),
+                };
+                assert!(!painted_squares(&look, 3.3, 1.0).is_empty());
+            }
+        }
     }
 }

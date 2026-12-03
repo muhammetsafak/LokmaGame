@@ -1,6 +1,7 @@
-//! The tray icon: left click toggles the window, right click opens a menu
-//! with "Göster / Gizle" and "Çık", plus an "update" entry on top while an
-//! update waits (the window may be hidden, and a hidden window draws nothing).
+//! The tray icon: the pet's head in pixel art, showing the pet's expression;
+//! left click toggles the window, right click opens a menu with "Göster /
+//! Gizle" and "Çık", plus an "update" entry on top while an update waits (the
+//! window may be hidden, and a hidden window draws nothing).
 //!
 //! Tray events arrive on the thread that pumps the tray's messages. They are
 //! forwarded over a channel and the app is woken with `request_repaint`, which
@@ -17,7 +18,9 @@ use eframe::egui;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
+use super::character::{Expression, resting_face};
 use super::menu::UpdateEntry;
+use super::sprite;
 
 /// What the user asked of the tray.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +43,9 @@ struct UpdateSlot {
 
 pub struct Tray {
     /// Dropping the icon removes it from the tray, so it is kept alive.
-    _icon: TrayIcon,
+    icon: TrayIcon,
+    /// The expression the icon shows now.
+    shown: IconState,
     commands: Receiver<TrayCommand>,
     update: UpdateSlot,
 }
@@ -48,7 +53,7 @@ pub struct Tray {
 impl Tray {
     /// Creates the icon. The error text is for the log; a missing tray (for
     /// example a Linux desktop without a StatusNotifier host) is not fatal.
-    pub fn new(ctx: &egui::Context) -> Result<Self, String> {
+    pub fn new(ctx: &egui::Context, expression: Expression) -> Result<Self, String> {
         let toggle = MenuItem::new("Göster / Gizle", true, None);
         let quit = MenuItem::new("Çık", true, None);
         // Created disabled and not in the menu: see `show_update`.
@@ -99,11 +104,12 @@ impl Tray {
             // The menu belongs to the right button; the left one toggles.
             .with_menu_on_left_click(false)
             .with_tooltip("Lokma Game (sol tık: göster / gizle)")
-            .with_icon(icon_image())
+            .with_icon(icon_for(expression))
             .build()
             .map_err(|err| err.to_string())?;
         Ok(Self {
-            _icon: icon,
+            icon,
+            shown: IconState::new(expression),
             commands,
             update: UpdateSlot {
                 menu,
@@ -112,6 +118,18 @@ impl Tray {
                 shown: None,
             },
         })
+    }
+
+    /// Changes the icon to match `expression`. Cheap when nothing changed. A
+    /// failure only leaves the old picture up: it is logged once per change,
+    /// never fatal.
+    pub fn show_expression(&mut self, expression: Expression) {
+        if !self.shown.change_to(expression) {
+            return;
+        }
+        if let Err(err) = self.icon.set_icon(Some(icon_for(expression))) {
+            eprintln!("lokmagame: cannot change the tray icon: {err}");
+        }
     }
 
     /// Shows, relabels or removes the update entry. Cheap when nothing
@@ -159,62 +177,93 @@ impl Drop for Tray {
     }
 }
 
-/// 32x32 RGBA pet face drawn in code (no asset files): an orange blob with
-/// two eyes and a smile. Anti-aliased by coverage over a one pixel edge.
-fn icon_image() -> Icon {
-    const N: u32 = 32;
-    const BODY: [u8; 3] = [255, 170, 100];
-    const OUTLINE: [u8; 3] = [150, 80, 40];
-    const EYE: [u8; 3] = [40, 28, 24];
+/// The expression the tray icon shows. Setting an icon is not free (a new
+/// native icon on Windows, a D-Bus signal on Linux), so it is only done when
+/// the expression differs from the one on show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IconState {
+    expression: Expression,
+}
 
-    let size = N as f32;
-    let centre = (size - 1.0) / 2.0;
-    let coverage = |distance: f32, radius: f32| (radius - distance + 0.5).clamp(0.0, 1.0);
+impl IconState {
+    fn new(expression: Expression) -> Self {
+        Self { expression }
+    }
 
-    let mut rgba = Vec::with_capacity((N * N * 4) as usize);
-    for y in 0..N {
-        for x in 0..N {
-            let (fx, fy) = (x as f32, y as f32);
-            // Body: a slightly wide ellipse.
-            let body_distance =
-                (((fx - centre) / 1.05).powi(2) + ((fy - centre - 1.0) / 0.95).powi(2)).sqrt();
-            let body = coverage(body_distance, 14.0);
-            let outline = coverage(body_distance, 14.0) - coverage(body_distance, 12.2);
+    /// Records `expression`; whether the icon has to be set again. A failed
+    /// `set_icon` is not retried: the new expression is on record all the same.
+    fn change_to(&mut self, expression: Expression) -> bool {
+        let changed = self.expression != expression;
+        self.expression = expression;
+        changed
+    }
+}
 
-            let mut colour = BODY.map(f32::from);
-            for (c, o) in colour.iter_mut().zip(OUTLINE) {
-                *c += (f32::from(o) - *c) * outline.clamp(0.0, 1.0);
-            }
+/// The tray icon for `expression`: the pet's head, 32 x 32, in the same
+/// pixels and palette as the character on screen.
+fn icon_for(expression: Expression) -> Icon {
+    let size = sprite::HEAD_SIZE as u32;
+    Icon::from_rgba(icon_rgba(expression), size, size).expect("a 32x32 RGBA buffer is a valid icon")
+}
 
-            // Eyes.
-            for eye_x in [centre - 5.0, centre + 5.0] {
-                let distance =
-                    ((fx - eye_x).powi(2) + ((fy - (centre - 2.0)) / 1.3).powi(2)).sqrt();
-                let eye = coverage(distance, 2.2);
-                for (c, e) in colour.iter_mut().zip(EYE) {
-                    *c += (f32::from(e) - *c) * eye;
-                }
-            }
+/// The icon's pixels, row by row, as 8-bit RGBA.
+fn icon_rgba(expression: Expression) -> Vec<u8> {
+    sprite::head(&resting_face(expression)).to_rgba(expression == Expression::Sad)
+}
 
-            // Smile: a thin arc below the eyes.
-            let dx = fx - centre;
-            let arc_y = centre + 5.5 + dx * dx / 18.0 - 2.0;
-            let smile = if dx.abs() <= 6.5 {
-                coverage((fy - arc_y).abs(), 0.8)
-            } else {
-                0.0
-            };
-            for (c, e) in colour.iter_mut().zip(EYE) {
-                *c += (f32::from(e) - *c) * smile;
-            }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-            rgba.extend_from_slice(&[
-                colour[0].round() as u8,
-                colour[1].round() as u8,
-                colour[2].round() as u8,
-                (body * 255.0).round() as u8,
-            ]);
+    const EXPRESSIONS: [Expression; 5] = [
+        Expression::Happy,
+        Expression::Calm,
+        Expression::Worried,
+        Expression::Sleepy,
+        Expression::Sad,
+    ];
+
+    #[test]
+    fn every_expression_has_a_valid_32_by_32_icon() {
+        for expression in EXPRESSIONS {
+            let rgba = icon_rgba(expression);
+            assert_eq!(rgba.len(), 32 * 32 * 4, "{expression:?}");
+            assert!(
+                Icon::from_rgba(rgba.clone(), 32, 32).is_ok(),
+                "{expression:?} is not a valid icon"
+            );
+            // Hard edges only: a pixel is either there or not.
+            assert!(
+                rgba.chunks(4).all(|pixel| pixel[3] == 0 || pixel[3] == 255),
+                "{expression:?} has translucent pixels"
+            );
+            // A head, not a speck: well over a third of the icon is drawn, and
+            // the corners (beside the ears) are empty.
+            let drawn = rgba.chunks(4).filter(|pixel| pixel[3] == 255).count();
+            assert!(drawn > 32 * 32 / 3, "{expression:?} draws {drawn} pixels");
+            assert_eq!(rgba[3], 0, "{expression:?} top-left corner is empty");
         }
     }
-    Icon::from_rgba(rgba, N, N).expect("a 32x32 RGBA buffer is a valid icon")
+
+    #[test]
+    fn the_icon_is_only_set_again_when_the_expression_changes() {
+        let mut state = IconState::new(Expression::Calm);
+        // Every bookkeeping pass reports the same expression: nothing to do.
+        for _ in 0..10 {
+            assert!(!state.change_to(Expression::Calm));
+        }
+        assert!(state.change_to(Expression::Sad));
+        assert!(!state.change_to(Expression::Sad));
+        assert!(state.change_to(Expression::Calm), "and back again");
+    }
+
+    #[test]
+    fn the_five_icons_differ_from_each_other() {
+        let icons: Vec<_> = EXPRESSIONS.map(icon_rgba).to_vec();
+        for (index, icon) in icons.iter().enumerate() {
+            for other in &icons[index + 1..] {
+                assert_ne!(icon, other);
+            }
+        }
+    }
 }
