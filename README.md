@@ -3,7 +3,8 @@
 A virtual pet that lives in a small transparent window on your desktop. It earns
 points while you use your computer and while you use AI coding tools, and you
 spend those points to feed it, play with it and let it rest. Written in Rust, one
-self-contained binary per platform, no network access.
+self-contained binary per platform. Its only network access is a check for new
+versions, which you can switch off ([Updating](#updating)).
 
 The pet is drawn in code, the menus are in Turkish.
 
@@ -21,6 +22,7 @@ The pet is drawn in code, the menus are in Turkish.
 - [Installing](#installing)
 - [Using it](#using-it)
 - [Start at login](#start-at-login)
+- [Updating](#updating)
 - [Privacy: what is read and what is not](#privacy-what-is-read-and-what-is-not)
 - [Linux and Wayland](#linux-and-wayland)
 - [Command line and environment](#command-line-and-environment)
@@ -35,11 +37,13 @@ Ready-made binaries are published on the
 version is tagged. If the page is empty, or has no archive for your platform,
 build it from source: see [Building from source](#building-from-source).
 
-The release archives are **unsigned** (no Windows code-signing certificate, no
-Apple Developer ID), so the operating system warns the first time you start one.
-The steps below are how to get past those warnings if you decide to trust the
-build. A `SHA256SUMS.txt` is attached to each release so you can check that the
-files were not altered in transit.
+The program files in the release archives are **not code-signed** (no Windows
+code-signing certificate, no Apple Developer ID), so the operating system warns
+the first time you start one. The steps below are how to get past those warnings
+if you decide to trust the build. A `SHA256SUMS.txt` is attached to each release
+so you can check that the files were not altered in transit; that file also
+carries a signature, which the game's own update check relies on (see
+[Updating](#updating)).
 
 ### Windows
 
@@ -99,9 +103,12 @@ the tray icon and for window behaviour on Wayland.
 - **Drag** the pet to move it. The position is remembered.
 - **Right click** the pet (or focus it with Tab and press Enter) for the menu:
   *Besle* (feed), *Oyna* (play), *Dinlendir* (rest), the start-at-login switch,
-  *Gizle* (hide) and *Çık* (quit). Each care action costs points.
+  the update-check switch (*Güncellemeleri otomatik denetle*), *Gizle* (hide)
+  and *Çık* (quit). Each care action costs points. While a new version waits,
+  an entry *v... sürümüne güncelle* appears at the top of the menu.
 - The **tray icon**: left click shows or hides the window; its right-click menu
-  has the same toggle and quit.
+  has the same toggle and quit, and the same update entry while a new version
+  waits.
 - Needs fall over time, also while the program is closed (up to 48 hours are
   counted). A pet whose needs reach zero turns sad; it does not die.
 - Only one copy runs at a time; starting a second one exits at once.
@@ -136,10 +143,85 @@ will really do:
   on. If you move or delete the program, uncheck the box first (or delete the
   entry above); checking it again from the new location repoints it.
 
+## Updating
+
+The game looks for a new version on its own and tells you; it never installs
+one without you asking.
+
+- **When it looks.** Only in the desktop-pet mode (also with `--start-hidden`):
+  once about 30 seconds after start, then once every 24 hours. `--diagnose`,
+  `--headless` and `--screenshot` never touch the network.
+- **What it fetches.** Two small files from the latest GitHub release,
+  `SHA256SUMS.txt` and `SHA256SUMS.txt.sig`, under
+  `https://github.com/muhammetsafak/LokmaGame/releases/latest/download/`. Nothing
+  about you, your computer or the pet is sent; GitHub sees the request as it
+  sees any download (your IP address, the program's user agent). GitHub's
+  "latest" alias ignores drafts and pre-releases, so only a release published as
+  the latest one is ever found.
+- **When it installs.** When a newer version exists, the right-click menu and the
+  tray menu get an entry *v... sürümüne güncelle*. Only a click on it downloads
+  the archive for your platform and installs it; the game then restarts into the
+  new version. A check that fails in the background (offline, or no release
+  yet) is silent.
+- **Switching it off.** Uncheck *Güncellemeleri otomatik denetle* in the pet's
+  right-click menu. The choice is kept in `settings.json` in the
+  [data directory](#where-the-data-lives-and-uninstalling)
+  (`"update_check_enabled": false`). With it off, the game sends no
+  request at all. Checks are on only when the choice is known: with no
+  `settings.json` at all (a fresh install) they are on, by default. If the file
+  is from a newer version of the game, cannot be read, or is damaged (not valid
+  JSON, say), the choice is unknown and checks stay off, the same on every start.
+  The game does not touch a damaged file; the next time you change the switch in
+  the menu, it keeps the damaged file as `settings.json.corrupt-<time>` and writes
+  a fresh one, so checking the box there switches checks on again. The switch is
+  disabled when this installation cannot update at all.
+- **What is checked before anything is installed.** `SHA256SUMS.txt` must carry a
+  valid ed25519 signature (an OpenSSH signature made with `ssh-keygen -Y sign`,
+  namespace `lokmagame-update`) from a release key whose public half is built
+  into the program; the archive's SHA-256 must match the signed list; and the
+  version must be strictly newer than the running one (no downgrade). The
+  program's own files stay unsigned in the operating system's sense: the
+  signature protects the update path, not the first download. You can check a
+  release yourself with the public key in the repository:
+  `ssh-keygen -Y verify -f packaging/update-allowed-signers -I lokmagame-release -n lokmagame-update -s SHA256SUMS.txt.sig < SHA256SUMS.txt`.
+- **Where it installs.**
+  - **Windows:** `lokmagame.exe` is renamed to `lokmagame.exe.old` and the new
+    file takes its place; the `.old` file is deleted by a later start.
+  - **Linux:** the `lokmagame` file is replaced; `lokmagame.desktop` is not touched.
+  - **macOS:** the whole `LokmaGame.app` is replaced, so it has to run from where
+    you keep it (see [Start at login](#start-at-login)). An app started straight
+    from the zip or from Downloads can run from a read-only temporary copy; the
+    update entry still appears, but installing fails with `not_writable`: move
+    the app to Applications first. A program that is not inside a `.app` at all
+    reports `unsupported_install_location` and cannot be updated.
+  - Where the program's folder is not writable, nothing is tried; install the new
+    version by hand from the releases page.
+
+From a terminal:
+
+```
+lokmagame --check-update    # ask once, print a JSON report, install nothing
+lokmagame --update          # check, verify and install; no window, no restart
+```
+
+Both always go to the network, whatever the switch says. The report has
+`current`, `latest`, `status` (`update_available`, `up_to_date`,
+`older_than_current`, `error`, and for `--update` also `updated`), `reason`
+(`code` and `message`, or `null`) and `update` (`key_id`, `signed_by`,
+`archive`, and for `--update` `installed`). The exit code is 0 when the check
+or the update succeeded (including "already up to date") and 1 when it failed.
+`--diagnose` prints an `update` block too, without any network access:
+`enabled` (`true`, `false`, or `null` with a `reason` when the choice is
+unknown) and the `key_id` of the embedded release key. On Windows the note
+under [Installing, Windows](#windows) applies to these modes as well.
+
 ## Privacy: what is read and what is not
 
-The game never uses the network. It has no telemetry and installs no keyboard or
-mouse hook.
+The game's only network access is the update check and, when you ask for an
+update, its download from GitHub (see [Updating](#updating)). No usage data is
+sent: nothing about your input, your AI tools, your files or the pet. You can
+switch the check off from the menu. The game has no telemetry and installs no
+keyboard or mouse hook.
 
 **Read, read-only:**
 
@@ -164,8 +246,10 @@ mouse hook.
 
 **Written:** the game's own files, in its data directory (see
 [below](#where-the-data-lives-and-uninstalling)): the pet's state, the read
-positions in the AI logs, and a lock file. Plus the start-at-login entry if you
-switch it on, and the file you name with `--screenshot` if you use that option.
+positions in the AI logs, the settings file and a lock file. Plus the
+start-at-login entry if you switch it on, the file you name with `--screenshot`
+if you use that option, and, when you accept an update, the program's own files
+(see [Updating](#updating)).
 
 **Not read:** the contents of your conversations, your code, your files, your
 keystrokes, your screen, your clipboard, your browser.
@@ -195,6 +279,8 @@ keystrokes, your screen, your clipboard, your browser.
 lokmagame                          # the desktop pet
 lokmagame --diagnose               # print a JSON summary (state, idle source, providers) and exit
 lokmagame --headless               # run engine and sensors without a window, until Ctrl+C
+lokmagame --check-update           # look for a newer release once, print a JSON report, install nothing
+lokmagame --update                 # check, verify and install a newer release; no window, no restart
 lokmagame --start-hidden           # start with the window hidden (the tray shows it)
 lokmagame --exit-after <seconds>   # quit by itself (saves on the way out)
 lokmagame --screenshot <file.ppm> [--with-menu]   # write one frame and quit
@@ -209,6 +295,10 @@ them; see the note under [Installing, Windows](#windows).
 | `CLAUDE_CONFIG_DIR` | Where Claude Code keeps its data (default `~/.claude`). |
 | `CODEX_HOME` | Where Codex CLI keeps its data (default `~/.codex`). |
 | `LOKMAGAME_WAYLAND` | Linux: `1` selects native Wayland. |
+| `LOKMAGAME_UPDATE_URL` | Where the update check looks for `SHA256SUMS.txt` and the archives, instead of the GitHub releases page. `https://` only; plain `http://` is accepted for `127.0.0.1` and `localhost` only (for testing). The signature is checked either way. |
+
+`LOKMAGAME_UPDATE_PUBLIC_KEY_FILE` is a *build-time* variable (see
+[Building from source](#building-from-source)), not a run-time one.
 
 ## Building from source
 
@@ -225,10 +315,16 @@ The release profile favours size (`opt-level = "s"`, LTO, stripped). For a
 Windows binary that does not need the Visual C++ runtime installed, build with
 `RUSTFLAGS="-C target-feature=+crt-static"`; the release workflow does this.
 
+The release public key that updates are verified against is read from
+`packaging/update-allowed-signers` and embedded at build time. A fork or a test
+build that signs releases with its own key sets `LOKMAGAME_UPDATE_PUBLIC_KEY_FILE`
+to a file in the same format (`ssh-keygen` allowed-signers) when it runs
+`cargo build`; a build that is not given it trusts the project's key.
+
 Layout: `crates/pet-core` (game rules, no IO), `crates/pet-sources` (idle time and
 AI usage readers), `crates/pet-app` (the binary: storage, threads, window, tray,
-autostart), `packaging/` (macOS `Info.plist`, Linux `.desktop`),
-`.github/workflows/` (CI and release).
+autostart, update check and installer), `packaging/` (macOS `Info.plist`, Linux
+`.desktop`, the update public key), `.github/workflows/` (CI and release).
 
 ## Where the data lives, and uninstalling
 
@@ -239,6 +335,7 @@ autostart), `packaging/` (macOS `Info.plist`, Linux `.desktop`),
 | Linux | `$XDG_DATA_HOME/lokmagame` (`~/.local/share/lokmagame`) |
 
 It holds `pet.json` (the pet), `cursors.json` (read positions in the AI logs),
+`settings.json` (the update-check switch; created the first time you change it),
 their `.bak` copies and `lokmagame.lock`. To uninstall: switch *Açılışta
 başlat* off, quit, delete the program and, to forget the pet, the data directory.
 
