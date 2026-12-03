@@ -2,8 +2,10 @@ name: Release
 
 # A tag `vX.Y.Z` builds one artefact per platform, each on its own runner (no
 # cross-compiling), and attaches them to a DRAFT release. A person reads the
-# draft and publishes it. The MVP is unsigned: macOS gets an ad-hoc
-# signature (needed for Apple silicon to run the app at all), Windows gets none.
+# draft and publishes it. The platform binaries are not code-signed: macOS gets
+# an ad-hoc signature (needed for Apple silicon to run the app at all), Windows
+# gets none. The release checksums are signed (SHA256SUMS.txt.sig, see the
+# draft-release job): that signature is what the app's update check trusts.
 
 on:
   push:
@@ -122,6 +124,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Only for packaging/update-allowed-signers, the public half of the key.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: packaging
+          persist-credentials: false
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
@@ -131,6 +139,30 @@ jobs:
         working-directory: dist
         run: sha256sum * > SHA256SUMS.txt
 
+      # The contract with the app's update check: SHA256SUMS.txt.sig is an
+      # armored SSHSIG over SHA256SUMS.txt in the namespace lokmagame-update.
+      # The signature is checked against the key the app embeds before the
+      # release is created, so a wrong or missing secret fails the job and no
+      # unsigned release comes out. The secret must be an unencrypted OpenSSH
+      # ed25519 private key: ssh-keygen cannot ask for a passphrase here.
+      - name: Sign checksums
+        working-directory: dist
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${UPDATE_SIGNING_KEY}" ]; then
+            echo "secret UPDATE_SIGNING_KEY is not set: refusing to publish an unsigned release" >&2
+            exit 1
+          fi
+          key_file="$(mktemp "${RUNNER_TEMP:-/tmp}/update-signing-key.XXXXXX")"
+          trap 'rm -f "${key_file}"' EXIT
+          chmod 600 "${key_file}"
+          printf '%s\n' "${UPDATE_SIGNING_KEY}" | tr -d '\r' > "${key_file}"
+          ssh-keygen -Y sign -f "${key_file}" -n lokmagame-update SHA256SUMS.txt
+          ssh-keygen -Y verify -f ../packaging/update-allowed-signers -I lokmagame-release \
+            -n lokmagame-update -s SHA256SUMS.txt.sig < SHA256SUMS.txt
+
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -139,4 +171,4 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" dist/* \
             --draft --verify-tag --generate-notes \
             --title "Lokma Game ${GITHUB_REF_NAME}" \
-            --notes "Unsigned build: Windows SmartScreen and macOS Gatekeeper will warn on first start. See the README, section Installing."
+            --notes "The binaries are not code-signed: Windows SmartScreen and macOS Gatekeeper will warn on first start. See the README, section Installing."

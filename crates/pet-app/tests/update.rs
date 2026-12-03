@@ -946,6 +946,66 @@ VU9aw2/KTk0NvnvFfIQLk8/lxLZdXlxb2H+6kI
     assert!(matches!(outcome, CheckOutcome::Available(_)), "{outcome:?}");
 }
 
+#[test]
+fn the_signature_the_release_workflow_makes_verifies_for_every_platform() {
+    // The release workflow (`.github/workflows/release.yml`, step "Sign
+    // checksums") runs, inside the directory that holds the archives,
+    //   sha256sum * > SHA256SUMS.txt
+    //   ssh-keygen -Y sign -f <private key> -n lokmagame-update SHA256SUMS.txt
+    //   ssh-keygen -Y verify -f packaging/update-allowed-signers \
+    //     -I lokmagame-release -n lokmagame-update -s SHA256SUMS.txt.sig < SHA256SUMS.txt
+    // These constants are that output for a throw-away key whose private half
+    // is not kept (the allowed-signers line is the key's public half). They
+    // are inline, not files, so a CRLF checkout cannot change the signed bytes.
+    const ALLOWED: &str = "lokmagame-release ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILyQdobKMCA61FcDSQK4hloJWa4mdPGsViDSoQOexwTx\n";
+    const MANIFEST: &str = "20ca5ddb787fc5d658804e76ab4425e794a1560a6982e21bc3cf532c7e4c9e71  lokmagame-0.2.0-linux-x86_64.tar.gz
+66ec7481ee3f9eb2ff41d2c5c64539593ddb45a195bb142e5eee7ecd28ed401d  lokmagame-0.2.0-macos-arm64.zip
+e62eae743fe4c1c184bd8c5ca0b78dbb7054889e7d2cd2fbb084a1af3d452ef4  lokmagame-0.2.0-macos-x86_64.zip
+deb5d097e50988e492f5de859f69ffadbea08d066113edab024d116410c182d9  lokmagame-0.2.0-windows-x86_64.zip
+";
+    const SIGNATURE: &str = "-----BEGIN SSH SIGNATURE-----
+U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgvJB2hsowIDrUVwNJAriGWglZri
+Z08axWINKhA57HBPEAAAAQbG9rbWFnYW1lLXVwZGF0ZQAAAAAAAAAGc2hhNTEyAAAAUwAA
+AAtzc2gtZWQyNTUxOQAAAEA8RE8p15Zc7dAHPy/cZtJThBiHn074di//hQ0E5sy5ZJAXAH
+sbB6Wq/+gVvMBP/1k6rXZwMTj91gjKeEQ4H8AM
+-----END SSH SIGNATURE-----
+";
+    let keys = parse_allowed_signers(ALLOWED).unwrap();
+    assert_eq!(
+        keys[0].fingerprint(),
+        "SHA256:FA60NELHuAs26jS7ZvIXc+SNCfAvD00lFHQZiDPawhI",
+        "the fingerprint ssh-keygen printed for this key"
+    );
+    verify_signature(&keys, MANIFEST.as_bytes(), SIGNATURE.as_bytes()).unwrap();
+    // A changed manifest is not covered by the signature.
+    let altered = MANIFEST.replace("20ca5ddb", "30ca5ddb");
+    assert_eq!(
+        verify_signature(&keys, altered.as_bytes(), SIGNATURE.as_bytes()),
+        Err(VerifyError::BadSignature)
+    );
+
+    // Through the whole check, each platform gets its own archive and digest.
+    let fake = FakeTransport::serving(BASE, MANIFEST.as_bytes(), Some(SIGNATURE.as_bytes()));
+    for platform in PLATFORMS {
+        let outcome = run_check(&fake, &keys, "0.1.1", platform).unwrap();
+        let CheckOutcome::Available(release) = outcome else {
+            panic!("{platform}: {outcome:?}");
+        };
+        assert!(
+            release.archive_name.contains(platform),
+            "{}",
+            release.archive_name
+        );
+        assert_eq!(release.signed_by, keys[0].fingerprint());
+        let expected = MANIFEST
+            .lines()
+            .find(|line| line.ends_with(&release.archive_name))
+            .and_then(|line| line.split_whitespace().next())
+            .unwrap();
+        assert_eq!(release.sha256, expected, "{platform}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The report
 // ---------------------------------------------------------------------------
