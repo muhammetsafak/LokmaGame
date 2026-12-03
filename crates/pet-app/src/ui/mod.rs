@@ -1227,6 +1227,42 @@ mod tests {
     }
 
     #[test]
+    fn switching_checks_on_from_the_menu_replaces_a_damaged_settings_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = crate::paths::DataPaths::new(dir.path());
+        let path = paths.settings_file();
+        // The user had switched checks off, then the file got damaged.
+        save_update_check(&path, false).expect("save off");
+        std::fs::write(&path, b"{ not json").expect("damage");
+        assert!(!crate::settings::read_update_check_setting(&paths).allows_checks());
+
+        // Switching on from the menu keeps the damaged file and writes a
+        // fresh, valid one.
+        save_update_check(&path, true).expect("save on");
+        assert!(crate::settings::read_update_check_setting(&paths).allows_checks());
+        let kept: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .filter(|name| name.starts_with("settings.json.corrupt-"))
+            .collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        let mut store = SettingsStore::new(&path);
+        let loaded = store.load(0, SettingsFile::default).expect("load");
+        assert_eq!(loaded.source, LoadSource::Primary);
+        assert!(loaded.document.update_check_enabled);
+
+        // And off again afterwards sticks.
+        save_update_check(&path, false).expect("save off");
+        assert!(!crate::settings::read_update_check_setting(&paths).allows_checks());
+    }
+
+    #[test]
     fn a_settings_file_from_a_newer_version_is_never_overwritten() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("settings.json");

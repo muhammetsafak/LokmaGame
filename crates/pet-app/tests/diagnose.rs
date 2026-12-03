@@ -205,6 +205,25 @@ fn the_summary_does_not_show_a_default_for_a_settings_file_it_cannot_interpret()
         future
     );
 
+    // Damaged: same answer, and nothing is moved or rewritten by the run.
+    let sandbox = Sandbox::new();
+    fs::create_dir_all(&sandbox.data).unwrap();
+    fs::write(sandbox.data.join("settings.json"), b"{ not json").unwrap();
+    let summary = sandbox.diagnose_binary();
+    assert!(summary["update"]["enabled"].is_null(), "{summary}");
+    assert_eq!(summary["update"]["reason"], "settings_corrupt");
+    assert_eq!(
+        fs::read(sandbox.data.join("settings.json")).unwrap(),
+        b"{ not json"
+    );
+    assert!(!fs::read_dir(&sandbox.data).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains("corrupt")
+    }));
+
     // Unreadable: a directory sits where the file should be.
     let sandbox = Sandbox::new();
     fs::create_dir_all(sandbox.data.join("settings.json")).unwrap();

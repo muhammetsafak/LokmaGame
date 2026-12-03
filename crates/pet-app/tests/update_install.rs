@@ -23,6 +23,7 @@ use flate2::write::GzEncoder;
 use pet_app::engine::{Runtime, RuntimeConfig};
 use pet_app::instance_lock::InstanceLock;
 use pet_app::paths::DataPaths;
+use pet_app::settings::read_update_check_setting;
 use pet_app::update::check::{CheckError, CheckOutcome, MANIFEST_NAME, Release, SIGNATURE_NAME};
 use pet_app::update::install::{
     InstallError, InstallTarget, Relaunch, SwapStrategy, cleanup_leftovers, download_and_install,
@@ -1098,6 +1099,43 @@ fn an_older_release_is_never_offered() {
     );
     let handle = worker::spawn(timing(true, 10, HOUR_MS), Box::new(backend));
     wait_for_state(&handle, UpdateState::UpToDate);
+}
+
+#[test]
+fn a_damaged_or_newer_settings_file_means_no_request_is_ever_made() {
+    // The startup wiring of `main.rs`: the worker is spawned with what the
+    // real settings reader allows. The user had switched checks off; the file
+    // is then damaged (or written by a newer version). No request may follow.
+    let dir = tempfile::tempdir().unwrap();
+    let paths = DataPaths::new(dir.path());
+    for content in [
+        &b"{ not json"[..],
+        b"",
+        br#"{"schema_version": 1, "update_check_enabled": "off"}"#,
+        br#"{"schema_version": 99, "update_check_enabled": false}"#,
+    ] {
+        fs::write(paths.settings_file(), content).unwrap();
+        let setting = read_update_check_setting(&paths);
+        assert!(!setting.allows_checks(), "{setting:?}");
+
+        let checks = counter();
+        let backend = {
+            let checks = Arc::clone(&checks);
+            FnBackend::new(
+                move || {
+                    checks.fetch_add(1, Ordering::SeqCst);
+                    Ok(available("0.2.0"))
+                },
+                |_| Ok(()),
+            )
+        };
+        let handle = worker::spawn(timing(setting.allows_checks(), 5, 20), Box::new(backend));
+        assert_eq!(handle.state(), UpdateState::Disabled);
+        handle.check_now();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(count(&checks), 0, "a request was made: {setting:?}");
+        assert_eq!(handle.state(), UpdateState::Disabled);
+    }
 }
 
 #[test]

@@ -118,7 +118,7 @@ fn a_newer_file_is_left_alone() {
 #[test]
 fn the_update_check_choice_is_unknown_when_the_file_cannot_be_interpreted() {
     let (_dir, paths) = setup();
-    let read = || read_update_check_setting(&paths, T0);
+    let read = || read_update_check_setting(&paths);
 
     // Missing: the default, on.
     assert_eq!(read(), UpdateCheckSetting::Enabled);
@@ -159,6 +159,79 @@ fn the_update_check_choice_is_unknown_when_the_file_cannot_be_interpreted() {
         }
     );
     assert!(!read().allows_checks());
+}
+
+#[test]
+fn a_damaged_file_never_falls_back_to_the_default_on() {
+    let (dir, paths) = setup();
+    let read = || read_update_check_setting(&paths);
+    let corrupt = UpdateCheckSetting::Unknown {
+        reason: "settings_corrupt",
+    };
+
+    // The user switched checks off; later the file gets damaged. The earlier
+    // choice is lost with the file, and "off" must survive that.
+    let store = SettingsStore::new(paths.settings_file());
+    store
+        .save(&SettingsFile {
+            update_check_enabled: false,
+            ..SettingsFile::default()
+        })
+        .unwrap();
+    assert_eq!(read(), UpdateCheckSetting::Disabled);
+
+    for damaged in [
+        &b"{ not json"[..],
+        b"",
+        b"\xff\xfe\x00",
+        b"null",
+        b"[]",
+        br#"{"update_check_enabled": false}"#,
+        br#"{"schema_version": 0, "update_check_enabled": true}"#,
+        br#"{"schema_version": "1", "update_check_enabled": true}"#,
+        br#"{"schema_version": 1, "update_check_enabled": "yes"}"#,
+        br#"{"schema_version": 1, "update_check_enabled": null}"#,
+    ] {
+        fs::write(paths.settings_file(), damaged).unwrap();
+        assert_eq!(read(), corrupt, "{:?}", String::from_utf8_lossy(damaged));
+        assert!(!read().allows_checks());
+        // A read changes nothing: same answer next start, nothing moved.
+        assert_eq!(fs::read(paths.settings_file()).unwrap(), damaged);
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names.iter().all(|name| !name.contains("corrupt")),
+            "{names:?}"
+        );
+    }
+
+    // A damaged file with a good backup is still damaged: off.
+    store.save(&SettingsFile::default()).unwrap();
+    store.save(&SettingsFile::default()).unwrap();
+    assert!(store.backup_path().exists());
+    fs::write(paths.settings_file(), b"{ not json").unwrap();
+    assert_eq!(read(), corrupt);
+
+    // Only a file that does not exist at all is the default (on).
+    fs::remove_file(paths.settings_file()).unwrap();
+    fs::remove_file(store.backup_path()).unwrap();
+    assert_eq!(read(), UpdateCheckSetting::Enabled);
+}
+
+#[test]
+fn a_valid_file_with_extra_or_missing_fields_still_reads() {
+    let (_dir, paths) = setup();
+    let read = || read_update_check_setting(&paths);
+    fs::write(paths.settings_file(), br#"{"schema_version": 1}"#).unwrap();
+    assert_eq!(read(), UpdateCheckSetting::Enabled);
+    fs::write(
+        paths.settings_file(),
+        br#"{"schema_version": 1, "update_check_enabled": false, "later": 1}"#,
+    )
+    .unwrap();
+    assert_eq!(read(), UpdateCheckSetting::Disabled);
 }
 
 #[test]

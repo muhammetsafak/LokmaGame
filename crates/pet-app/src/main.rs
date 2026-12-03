@@ -27,7 +27,7 @@ use pet_app::diagnose;
 use pet_app::engine::{OpenError, Runtime, RuntimeConfig};
 use pet_app::paths::DataPaths;
 use pet_app::settings;
-use pet_app::startup::{StartupError, unix_now_ms};
+use pet_app::startup::StartupError;
 use pet_app::ui::{self, UiOptions};
 use pet_app::update;
 use pet_core::Rules;
@@ -282,7 +282,7 @@ fn run_window(options: UiOptions) -> ExitCode {
 /// later; with the setting off, or unknown, it makes no request at all.
 fn attach_updater(runtime: &mut Runtime) {
     let setting = match resolve_paths() {
-        Ok(paths) => settings::read_update_check_setting(&paths, unix_now_ms()),
+        Ok(paths) => settings::read_update_check_setting(&paths),
         Err(_) => return,
     };
     match update::spawn_system_worker(setting.allows_checks()) {

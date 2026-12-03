@@ -140,7 +140,7 @@ pub fn run(
         "pet": pet,
         "saved": snapshot.storage.last_save_error.is_none() && !snapshot.storage.read_only,
         "save_error": snapshot.storage.last_save_error,
-        "update": update_report(paths, now_ms),
+        "update": update_report(paths),
     });
     if let (Some(found), Some(object)) = (locked, summary.as_object_mut()) {
         object.insert(
@@ -162,13 +162,15 @@ pub fn run(
 /// The update settings, without touching the network: whether background
 /// checks are on (`true` for a missing `settings.json`, the default) and the
 /// fingerprint of the embedded release key. When `settings.json` is from a
-/// newer version or unreadable, the user's choice is unknown: `enabled` is
-/// `null` and `reason` says why, instead of showing the default as if chosen.
-fn update_report(paths: &DataPaths, now_ms: i64) -> Value {
+/// newer version, damaged or unreadable, the user's choice is unknown (and
+/// checks stay off): `enabled` is `null` and `reason` says why
+/// (`newer_settings_version`, `settings_corrupt`, `settings_unreadable`),
+/// instead of showing the default as if chosen. Nothing is moved or written.
+fn update_report(paths: &DataPaths) -> Value {
     let key_id = update::embedded_keys()
         .ok()
         .and_then(|keys| keys.first().map(update::PublicKey::fingerprint));
-    match read_update_check_setting(paths, now_ms) {
+    match read_update_check_setting(paths) {
         UpdateCheckSetting::Enabled => json!({ "enabled": true, "key_id": key_id }),
         UpdateCheckSetting::Disabled => json!({ "enabled": false, "key_id": key_id }),
         UpdateCheckSetting::Unknown { reason } => {
