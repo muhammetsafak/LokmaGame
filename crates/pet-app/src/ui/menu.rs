@@ -40,6 +40,25 @@ pub struct MenuModel {
     pub autostart: AutostartItem,
     /// Hiding is only offered when the tray can bring the window back.
     pub can_hide: bool,
+    /// The save file is from a newer version: the game is closed and the care
+    /// actions are off (hide, quit and the login setting still work).
+    pub game_locked: bool,
+}
+
+impl MenuModel {
+    /// Whether a care action costing `cost` can be picked.
+    fn can_care(&self, cost: u64) -> bool {
+        !self.game_locked && self.points >= cost
+    }
+
+    /// Why a care action costing `cost` is off.
+    fn care_refusal(&self, cost: u64) -> String {
+        if self.game_locked {
+            "Oyun kapalı: kayıt daha yeni bir sürümle yazılmış".to_owned()
+        } else {
+            format!("Yetersiz puan: {cost} gerekli, {} var", self.points)
+        }
+    }
 }
 
 /// How the menu is asked to open or close this frame.
@@ -81,15 +100,12 @@ fn items(ui: &mut Ui, model: MenuModel) -> Option<Choice> {
         ("Dinlendir", model.rest_cost, Choice::Rest),
     ];
     for (label, cost, choice) in care {
-        let affordable = model.points >= cost;
-        let response = ui.add_enabled(affordable, Button::new(format!("{label}  ({cost} puan)")));
-        let response = if affordable {
+        let enabled = model.can_care(cost);
+        let response = ui.add_enabled(enabled, Button::new(format!("{label}  ({cost} puan)")));
+        let response = if enabled {
             response
         } else {
-            response.on_disabled_hover_text(format!(
-                "Yetersiz puan: {cost} gerekli, {} var",
-                model.points
-            ))
+            response.on_disabled_hover_text(model.care_refusal(cost))
         };
         if response.clicked() {
             picked = Some(choice);
@@ -137,4 +153,37 @@ fn items(ui: &mut Ui, model: MenuModel) -> Option<Choice> {
         ui.close();
     }
     picked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model(points: u64, game_locked: bool) -> MenuModel {
+        MenuModel {
+            points,
+            feed_cost: 10,
+            play_cost: 15,
+            rest_cost: 5,
+            autostart: AutostartItem::Off,
+            can_hide: true,
+            game_locked,
+        }
+    }
+
+    #[test]
+    fn care_needs_enough_points() {
+        let model = model(10, false);
+        assert!(model.can_care(10));
+        assert!(!model.can_care(11));
+        assert!(model.care_refusal(11).starts_with("Yetersiz puan"));
+    }
+
+    #[test]
+    fn a_locked_game_turns_every_care_action_off_whatever_the_points() {
+        let model = model(1_000, true);
+        assert!(!model.can_care(0));
+        assert!(!model.can_care(10));
+        assert!(model.care_refusal(10).starts_with("Oyun kapalı"));
+    }
 }

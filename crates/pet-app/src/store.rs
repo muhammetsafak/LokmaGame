@@ -3,9 +3,10 @@
 //! * Writes are atomic: a temporary file is written, synced and renamed over
 //!   the target, so a crash never leaves a half-written file behind.
 //! * Before a save replaces a valid file, that file is kept as `<name>.bak`.
-//! * A corrupt file falls back to `.bak`; if that is unusable too, the corrupt
-//!   file is kept as `<name>.corrupt-<ts>` and the caller starts fresh. State
-//!   is never reset silently: [`LoadSource`] tells the caller what happened.
+//! * A corrupt file is always kept as `<name>.corrupt-<ts>` (a later save must
+//!   not destroy the evidence). It falls back to `.bak`; if that is unusable
+//!   too, the caller starts fresh. State is never reset silently:
+//!   [`LoadSource`] tells the caller what happened.
 //! * Every document carries `schema_version`. A file written by a newer
 //!   version is never overwritten: the store turns read-only for it.
 
@@ -103,7 +104,8 @@ pub enum LoadSource {
     /// The main file was older and was migrated; the original is kept as
     /// `<name>.v<from>.bak`.
     Migrated { from: u32 },
-    /// The main file was unusable (or gone); the `.bak` was used.
+    /// The main file was unusable (or gone); the `.bak` was used. An unusable
+    /// (not a missing) main file is kept as `<name>.corrupt-<ts>`.
     Backup { reason: String },
     /// Main file and `.bak` were both unusable; the default was used. The
     /// broken main file, if any, is kept at `corrupt_copy`.
@@ -202,6 +204,10 @@ impl<T: Document> JsonStore<T> {
             read_optional(&self.backup_path()).map_err(StoreError::io("cannot read backup"))?;
         match backup.as_deref().map(parse::<T>) {
             Some(Parsed::Current(document) | Parsed::Migrated { document, .. }) => {
+                // Keep the broken main file: the next save would replace it.
+                if let Some(bytes) = primary.as_deref() {
+                    self.keep_broken_copy(now_unix_ms, bytes)?;
+                }
                 return Ok(Loaded {
                     document,
                     source: LoadSource::Backup { reason },
@@ -238,8 +244,8 @@ impl<T: Document> JsonStore<T> {
         }
     }
 
-    /// Moves the unusable main file to `<name>.corrupt-<ts>`.
-    fn quarantine(&self, now_unix_ms: i64) -> Result<PathBuf, StoreError> {
+    /// A free `<name>.corrupt-<ts>` path.
+    fn corrupt_target(&self, now_unix_ms: i64) -> PathBuf {
         let ts = now_unix_ms.div_euclid(1000);
         let mut target = self.sibling(&format!(".corrupt-{ts}"));
         let mut n = 1;
@@ -247,6 +253,26 @@ impl<T: Document> JsonStore<T> {
             target = self.sibling(&format!(".corrupt-{ts}-{n}"));
             n += 1;
         }
+        target
+    }
+
+    /// Keeps the broken main file's `bytes` as `<name>.corrupt-<ts>` while the
+    /// backup is used. Moving is preferred; if the file cannot be moved (e.g.
+    /// another process holds it open) the bytes are copied instead, so a
+    /// perfectly good backup never stops the app from starting. The next save
+    /// replaces the main file, but the evidence is already safe.
+    fn keep_broken_copy(&self, now_unix_ms: i64, bytes: &[u8]) -> Result<PathBuf, StoreError> {
+        let target = self.corrupt_target(now_unix_ms);
+        if fs::rename(&self.path, &target).is_ok() {
+            return Ok(target);
+        }
+        write_atomic(&target, bytes).map_err(StoreError::io("cannot keep the corrupt file"))?;
+        Ok(target)
+    }
+
+    /// Moves the unusable main file to `<name>.corrupt-<ts>`.
+    fn quarantine(&self, now_unix_ms: i64) -> Result<PathBuf, StoreError> {
+        let target = self.corrupt_target(now_unix_ms);
         fs::rename(&self.path, &target)
             .map_err(StoreError::io("cannot set the corrupt file aside"))?;
         Ok(target)

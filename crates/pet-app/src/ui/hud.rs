@@ -5,12 +5,13 @@
 //! nothing is recomputed here beyond turning them into bar fractions.
 
 use eframe::egui::{
-    self, Align2, Color32, FontId, Frame, Margin, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui,
-    Vec2, WidgetInfo,
+    self, Align2, Color32, FontId, Frame, Label, Margin, Pos2, Rect, RichText, Role, Sense, Stroke,
+    StrokeKind, Ui, Vec2, WidgetInfo,
 };
 
 use super::theme;
 use crate::engine::Snapshot;
+use crate::store::LoadSource;
 use pet_sources::ActivityStatus;
 
 const ROW_HEIGHT: f32 = 18.0;
@@ -28,6 +29,21 @@ const LABEL_FONT: f32 = 13.0;
 const LOW_SHARE: f32 = 0.25;
 /// A need below this share (and not low) turns the bar amber.
 const MID_SHARE: f32 = 0.5;
+
+/// Headline of the locked-game notice.
+pub const LOCKED_TITLE: &str = "Oyun kapalı";
+/// Why the game is closed, and what to do.
+pub const LOCKED_REASON: &str = "Kayıt daha yeni bir sürümle yazılmış. Uygulamayı güncelleyin.";
+/// What the app does meanwhile.
+pub const LOCKED_DETAIL: &str = "Kayda dokunulmaz, puan kazanılmaz.";
+
+/// `pet.json` was written by a newer version of the app: its values cannot be
+/// read here and are never overwritten, so the game stays closed. The engine's
+/// in-memory pet is a fresh default then and must not be shown as if it were
+/// the player's. (A newer `cursors.json` alone does not close the game.)
+pub fn is_game_locked(snapshot: &Snapshot) -> bool {
+    matches!(snapshot.storage.pet_load, LoadSource::FutureVersion { .. })
+}
 
 /// Something wrong that stays on screen while it is true.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,8 +101,13 @@ fn needs(snapshot: &Snapshot) -> [(&'static str, u32); 3] {
 }
 
 /// Draws the card into `ui` (which the caller has confined to the card's
-/// rectangle).
+/// rectangle). While the game is locked it shows a notice instead of any
+/// value.
 pub fn card(ui: &mut Ui, snapshot: &Snapshot, need_max: u32, warning: Option<Warning>) {
+    if is_game_locked(snapshot) {
+        locked_card(ui, warning);
+        return;
+    }
     Frame::new()
         .fill(theme::CARD)
         .stroke(Stroke::new(1.0, theme::CARD_EDGE))
@@ -116,6 +137,41 @@ pub fn card(ui: &mut Ui, snapshot: &Snapshot, need_max: u32, warning: Option<War
             }
             if let Some(warning) = warning {
                 warning_row(ui, width, warning);
+            }
+        });
+}
+
+/// The notice shown in place of the card while the save file is from a newer
+/// version. No level, points or need is drawn: they would be made up.
+fn locked_card(ui: &mut Ui, warning: Option<Warning>) {
+    Frame::new()
+        .fill(theme::CARD)
+        .stroke(Stroke::new(1.0, theme::CARD_EDGE))
+        .corner_radius(12.0)
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(0.0, 4.0);
+            ui.set_width(ui.available_width());
+            ui.add(Label::new(
+                RichText::new(LOCKED_TITLE)
+                    .size(15.0)
+                    .strong()
+                    .color(theme::BAD),
+            ));
+            ui.add(Label::new(
+                RichText::new(LOCKED_REASON)
+                    .size(LABEL_FONT)
+                    .color(theme::TEXT),
+            ));
+            ui.add(Label::new(
+                RichText::new(LOCKED_DETAIL)
+                    .size(LABEL_FONT)
+                    .color(theme::TEXT_DIM),
+            ));
+            // Nothing is saved or scanned while the file is locked, so the
+            // other warnings are moot; a stopped engine still matters.
+            if warning == Some(Warning::EngineStopped) {
+                warning_row(ui, ui.available_width(), Warning::EngineStopped);
             }
         });
 }
@@ -321,4 +377,127 @@ pub fn toast(painter: &egui::Painter, stage: Rect, text: &str, kind: ToastKind) 
         StrokeKind::Inside,
     );
     painter.galley(rect.min + Vec2::new(10.0, 6.0), galley, colour);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::StorageStatus;
+    use pet_core::{LevelProgress, Mood};
+
+    fn snapshot(pet_load: LoadSource, cursors_load: LoadSource, read_only: bool) -> Snapshot {
+        Snapshot {
+            revision: 1,
+            at_ms: 0,
+            hunger: 83,
+            happiness: 64,
+            energy: 42,
+            mood: Mood::Content,
+            points: 7_731,
+            xp: 4_321,
+            level: LevelProgress {
+                level: 12,
+                xp_into_level: 21,
+                xp_for_next_level: 300,
+            },
+            window_position: None,
+            activity: ActivityStatus::Active,
+            idle_kind: None,
+            providers: Vec::new(),
+            last_action: None,
+            storage: StorageStatus {
+                pet_load,
+                cursors_load,
+                read_only,
+                last_save_error: None,
+                last_saved_at_ms: None,
+            },
+        }
+    }
+
+    /// Every piece of text the card paints, run through a headless egui frame.
+    fn painted_text(snapshot: &Snapshot, warning: Option<Warning>) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            card(ui, snapshot, 100, warning);
+        });
+        // Nothing renders these; dropping them unhandled would panic.
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_a_newer_pet_file_locks_the_game() {
+        let future = LoadSource::FutureVersion { found: 9 };
+        assert!(is_game_locked(&snapshot(
+            future.clone(),
+            LoadSource::Primary,
+            true
+        )));
+        // A newer cursors file alone keeps the game open (read-only warning).
+        assert!(!is_game_locked(&snapshot(
+            LoadSource::Primary,
+            future,
+            true
+        )));
+        assert!(!is_game_locked(&snapshot(
+            LoadSource::Missing,
+            LoadSource::Missing,
+            false
+        )));
+        assert!(!is_game_locked(&snapshot(
+            LoadSource::Reset {
+                reason: "x".into(),
+                corrupt_copy: None
+            },
+            LoadSource::Primary,
+            false
+        )));
+    }
+
+    #[test]
+    fn a_normal_card_shows_the_values() {
+        let snapshot = snapshot(LoadSource::Primary, LoadSource::Primary, false);
+        let text = painted_text(&snapshot, None).join("\n");
+        assert!(text.contains("Seviye 12"), "{text}");
+        assert!(text.contains("7731 puan"), "{text}");
+        assert!(text.contains("Tokluk"), "{text}");
+    }
+
+    #[test]
+    fn a_locked_card_shows_the_notice_and_none_of_the_values() {
+        let snapshot = snapshot(
+            LoadSource::FutureVersion { found: 9 },
+            LoadSource::Primary,
+            true,
+        );
+        // The read-only warning would be redundant next to the notice.
+        let text = painted_text(&snapshot, Some(Warning::ReadOnly)).join("\n");
+        assert!(text.contains(LOCKED_TITLE), "{text}");
+        assert!(text.contains(LOCKED_REASON), "{text}");
+        for hidden in [
+            "Seviye", "Tokluk", "Mutluluk", "Enerji", "Deneyim", "7731", "83", "64", "42",
+        ] {
+            assert!(!text.contains(hidden), "{hidden:?} is painted: {text}");
+        }
+        assert!(!text.contains(Warning::ReadOnly.text()), "{text}");
+    }
+
+    #[test]
+    fn a_locked_card_still_reports_a_stopped_engine() {
+        let snapshot = snapshot(
+            LoadSource::FutureVersion { found: 9 },
+            LoadSource::Primary,
+            true,
+        );
+        let text = painted_text(&snapshot, Some(Warning::EngineStopped)).join("\n");
+        assert!(text.contains(Warning::EngineStopped.text()), "{text}");
+    }
 }

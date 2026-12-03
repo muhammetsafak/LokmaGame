@@ -196,6 +196,93 @@ fn corrupt_main_file_falls_back_to_the_backup() {
 }
 
 #[test]
+fn corrupt_main_file_is_kept_when_the_backup_is_used_and_survives_later_saves() {
+    let (dir, paths) = setup();
+    let rules = Rules::default();
+    let backup_points = save_two_generations(&paths, &rules);
+    let broken = b"{\"schema_version\":1,\"saved_at\":17";
+    fs::write(paths.pet_file(), broken).unwrap();
+
+    let mut store = PetStore::new(paths.pet_file());
+    let (file, source) = load_pet(&mut store, &rules);
+    assert!(matches!(source, LoadSource::Backup { .. }), "{source:?}");
+    assert_eq!(file.pet.points, backup_points);
+
+    let kept = corrupt_files(dir.path());
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(
+        kept[0]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("pet.json.corrupt-")
+    );
+    assert_eq!(fs::read(&kept[0]).unwrap(), broken, "bytes preserved");
+    assert!(
+        store.backup_path().exists(),
+        "the good backup stays in place"
+    );
+
+    // Later saves neither destroy the evidence nor touch the store's health.
+    store.save(&file).unwrap();
+    store.save(&file).unwrap();
+    assert_eq!(fs::read(&kept[0]).unwrap(), broken);
+    let (_, source) = load_pet(&mut store, &rules);
+    assert_eq!(source, LoadSource::Primary);
+    assert_eq!(corrupt_files(dir.path()).len(), 1);
+}
+
+/// A main file that cannot be moved (another process holds it without
+/// delete sharing) must not keep the app from opening off a good backup; the
+/// broken bytes are copied instead.
+#[cfg(windows)]
+#[test]
+fn an_unmovable_corrupt_main_file_is_copied_and_the_backup_still_opens() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let (dir, paths) = setup();
+    let rules = Rules::default();
+    let backup_points = save_two_generations(&paths, &rules);
+    let broken = b"{\"schema_version\":1,\"saved_at\":17";
+    fs::write(paths.pet_file(), broken).unwrap();
+
+    // FILE_SHARE_READ only: readable by others, but not renamable.
+    let holder = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(paths.pet_file())
+        .unwrap();
+
+    let mut store = PetStore::new(paths.pet_file());
+    let (file, source) = load_pet(&mut store, &rules);
+    assert!(matches!(source, LoadSource::Backup { .. }), "{source:?}");
+    assert_eq!(file.pet.points, backup_points);
+
+    let kept = corrupt_files(dir.path());
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(fs::read(&kept[0]).unwrap(), broken, "bytes preserved");
+
+    drop(holder);
+    store.save(&file).unwrap();
+    assert_eq!(fs::read(&kept[0]).unwrap(), broken, "copy survives a save");
+    let (_, source) = load_pet(&mut store, &rules);
+    assert_eq!(source, LoadSource::Primary);
+}
+
+#[test]
+fn a_missing_main_file_leaves_no_corrupt_copy_when_the_backup_is_used() {
+    let (dir, paths) = setup();
+    let rules = Rules::default();
+    save_two_generations(&paths, &rules);
+    fs::remove_file(paths.pet_file()).unwrap();
+
+    let mut store = PetStore::new(paths.pet_file());
+    let (_, source) = load_pet(&mut store, &rules);
+    assert!(matches!(source, LoadSource::Backup { .. }), "{source:?}");
+    assert!(corrupt_files(dir.path()).is_empty());
+}
+
+#[test]
 fn missing_main_file_with_a_backup_recovers_the_backup() {
     let (_dir, paths) = setup();
     let rules = Rules::default();
@@ -486,6 +573,13 @@ fn cursors_file_has_the_same_guarantees() {
     let loaded = store.load(T0, CursorsFile::new).unwrap();
     assert!(matches!(loaded.source, LoadSource::Backup { .. }));
     assert_eq!(loaded.document, first);
+
+    // The broken file is kept here too, and a later save leaves it alone.
+    let kept = corrupt_files(paths.cursors_file().parent().unwrap());
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(fs::read(&kept[0]).unwrap(), b"{broken");
+    store.save(&second).unwrap();
+    assert_eq!(fs::read(&kept[0]).unwrap(), b"{broken");
 }
 
 // --- startup ---------------------------------------------------------------

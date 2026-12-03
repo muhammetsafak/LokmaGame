@@ -35,7 +35,7 @@ use crate::autostart::{Autostart, AutostartError};
 use crate::engine::{ActionRecord, Command, Runtime, Snapshot, StorageStatus};
 use crate::store::LoadSource;
 use character::{Expression, Look, REACTION_SECONDS, Reaction};
-use hud::{ToastKind, Warning};
+use hud::{ToastKind, Warning, is_game_locked};
 use menu::{AutostartItem, Choice, MenuModel, Request};
 use tray::{Tray, TrayCommand};
 use window::PositionTracker;
@@ -536,16 +536,22 @@ impl eframe::App for PetApp {
             // feature is off, kept so that switching it on needs no UI change.
             // Keyboard use (Tab to focus, Enter / Space for the menu) works
             // either way.
-            let mood = Expression::of(&self.snapshot, self.rules.need_max).describe();
+            let locked = is_game_locked(&self.snapshot);
+            let mood = face(&self.snapshot, self.rules.need_max).describe();
             response.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::Role::Button,
-                    true,
+                let label = if locked {
+                    format!(
+                        "Evcil hayvan. {} {} Menüyü açmak için sağ tıklayın ya da Enter'a basın",
+                        hud::LOCKED_TITLE,
+                        hud::LOCKED_REASON
+                    )
+                } else {
                     format!(
                         "Evcil hayvan, {}. Menüyü açmak için sağ tıklayın ya da Enter'a basın",
                         mood.to_lowercase()
-                    ),
-                )
+                    )
+                };
+                egui::WidgetInfo::labeled(egui::Role::Button, true, label)
             });
             if response.drag_started_by(PointerButton::Primary) {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
@@ -588,6 +594,7 @@ impl eframe::App for PetApp {
                 rest_cost: self.rules.rest.cost_points,
                 autostart: self.autostart_item(),
                 can_hide: self.can_hide(),
+                game_locked: locked,
             };
             if let Some(choice) = menu::show(&response, self.menu_anchor, request, model) {
                 self.apply_choice(&ctx, choice);
@@ -609,12 +616,16 @@ impl eframe::App for PetApp {
 
 impl PetApp {
     fn apply_choice(&mut self, ctx: &egui::Context, choice: Choice) {
+        let locked = is_game_locked(&self.snapshot);
         match choice {
             // Care actions are saved at once: the window between a care action
-            // and the next debounced save is where a power-off loses it.
-            Choice::Feed => self.send_and_save(Command::Feed),
-            Choice::Play => self.send_and_save(Command::Play),
-            Choice::Rest => self.send_and_save(Command::Rest),
+            // and the next debounced save is where a power-off loses it. A
+            // locked game sends nothing (see `care_command`).
+            Choice::Feed | Choice::Play | Choice::Rest => {
+                if let Some(command) = care_command(choice, locked) {
+                    self.send_and_save(command);
+                }
+            }
             Choice::SetAutostart(enabled) => self.set_autostart(enabled, Instant::now()),
             Choice::Hide => {
                 if self.can_hide() {
@@ -630,7 +641,7 @@ impl PetApp {
         let now = Instant::now();
         let time = now.duration_since(self.started).as_secs_f64();
         let look = Look {
-            expression: Expression::of(&self.snapshot, self.rules.need_max),
+            expression: face(&self.snapshot, self.rules.need_max),
             reaction: self
                 .reaction
                 .map(|(reaction, since)| (reaction, now.duration_since(since).as_secs_f32())),
@@ -655,6 +666,32 @@ impl PetApp {
     }
 }
 
+/// The engine command for a care choice; `None` for any other choice and for
+/// every care choice while the game is locked. The menu already disables the
+/// care items then; this is the second line, so nothing reaches the engine
+/// either way.
+fn care_command(choice: Choice, game_locked: bool) -> Option<Command> {
+    if game_locked {
+        return None;
+    }
+    match choice {
+        Choice::Feed => Some(Command::Feed),
+        Choice::Play => Some(Command::Play),
+        Choice::Rest => Some(Command::Rest),
+        Choice::SetAutostart(_) | Choice::Hide | Choice::Quit => None,
+    }
+}
+
+/// The expression to draw. While the game is locked the engine's pet is a
+/// made-up default, so the face stays neutral instead of mirroring it.
+fn face(snapshot: &Snapshot, need_max: u32) -> Expression {
+    if is_game_locked(snapshot) {
+        Expression::Calm
+    } else {
+        Expression::of(snapshot, need_max)
+    }
+}
+
 fn apply_visuals(ctx: &egui::Context) {
     let mut visuals = Visuals::dark();
     visuals.panel_fill = Color32::TRANSPARENT;
@@ -665,7 +702,8 @@ fn apply_visuals(ctx: &egui::Context) {
 }
 
 /// A notice for a state file that was not read the normal way. Files from a
-/// newer version are reported by the read-only warning instead.
+/// newer version are reported by the locked-game card (`pet.json`) or the
+/// read-only warning (`cursors.json`) instead.
 fn storage_notice(storage: &StorageStatus) -> Option<(String, ToastKind)> {
     let describe = |source: &LoadSource, what: &str| match source {
         LoadSource::Reset { .. } => {
@@ -740,6 +778,54 @@ mod tests {
         .expect("a notice");
         assert!(text.starts_with("Kayıt dosyası"));
         assert_eq!(kind, ToastKind::Info);
+    }
+
+    #[test]
+    fn care_choices_become_commands_only_while_the_game_is_open() {
+        assert_eq!(care_command(Choice::Feed, false), Some(Command::Feed));
+        assert_eq!(care_command(Choice::Play, false), Some(Command::Play));
+        assert_eq!(care_command(Choice::Rest, false), Some(Command::Rest));
+        for choice in [Choice::Feed, Choice::Play, Choice::Rest] {
+            assert_eq!(care_command(choice, true), None, "{choice:?}");
+        }
+    }
+
+    #[test]
+    fn choices_that_are_not_care_never_become_commands() {
+        for locked in [false, true] {
+            for choice in [Choice::SetAutostart(true), Choice::Hide, Choice::Quit] {
+                assert_eq!(care_command(choice, locked), None, "{choice:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_face_stays_neutral_while_the_game_is_locked() {
+        // The engine's made-up default pet would look sad (a need is empty).
+        let mut snapshot = Snapshot {
+            revision: 1,
+            at_ms: 0,
+            hunger: 0,
+            happiness: 100,
+            energy: 100,
+            mood: pet_core::Mood::Sad,
+            points: 0,
+            xp: 0,
+            level: pet_core::LevelProgress {
+                level: 1,
+                xp_into_level: 0,
+                xp_for_next_level: 100,
+            },
+            window_position: None,
+            activity: pet_sources::ActivityStatus::Active,
+            idle_kind: None,
+            providers: Vec::new(),
+            last_action: None,
+            storage: storage(LoadSource::Missing, LoadSource::Missing),
+        };
+        assert_eq!(face(&snapshot, 100), Expression::Sad);
+        snapshot.storage.pet_load = LoadSource::FutureVersion { found: 9 };
+        assert_eq!(face(&snapshot, 100), Expression::Calm);
     }
 
     #[test]
