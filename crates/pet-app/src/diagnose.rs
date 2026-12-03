@@ -6,7 +6,8 @@
 //! (`LOKMAGAME_DATA_DIR`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`).
 //!
 //! The summary never contains record contents, only counts, statuses and
-//! paths.
+//! paths. It does not touch the network either: its `update` block only says
+//! whether update checks are enabled and which release key is embedded.
 //!
 //! When `pet.json` comes from a newer version (the game is locked, as in the
 //! window), no pet value is made up: `pet` is `null` and `pet_locked` says
@@ -24,8 +25,10 @@ use serde_json::{Value, json};
 use crate::engine::{EngineConfig, OpenError, SensorEvent, load_label, open_engine};
 use crate::paths::DataPaths;
 use crate::sensors::{SensorSink, SensorWorker, SinkClosed};
+use crate::settings::{UpdateCheckSetting, read_update_check_setting};
 use crate::startup::unix_now_ms;
 use crate::store::{LoadSource, PetFile};
+use crate::update;
 
 /// Collects what the sensors send, so it can be fed to the engine in order.
 #[derive(Default)]
@@ -137,6 +140,7 @@ pub fn run(
         "pet": pet,
         "saved": snapshot.storage.last_save_error.is_none() && !snapshot.storage.read_only,
         "save_error": snapshot.storage.last_save_error,
+        "update": update_report(paths, now_ms),
     });
     if let (Some(found), Some(object)) = (locked, summary.as_object_mut()) {
         object.insert(
@@ -153,6 +157,24 @@ pub fn run(
         );
     }
     Ok(summary)
+}
+
+/// The update settings, without touching the network: whether background
+/// checks are on (`true` for a missing `settings.json`, the default) and the
+/// fingerprint of the embedded release key. When `settings.json` is from a
+/// newer version or unreadable, the user's choice is unknown: `enabled` is
+/// `null` and `reason` says why, instead of showing the default as if chosen.
+fn update_report(paths: &DataPaths, now_ms: i64) -> Value {
+    let key_id = update::embedded_keys()
+        .ok()
+        .and_then(|keys| keys.first().map(update::PublicKey::fingerprint));
+    match read_update_check_setting(paths, now_ms) {
+        UpdateCheckSetting::Enabled => json!({ "enabled": true, "key_id": key_id }),
+        UpdateCheckSetting::Disabled => json!({ "enabled": false, "key_id": key_id }),
+        UpdateCheckSetting::Unknown { reason } => {
+            json!({ "enabled": null, "reason": reason, "key_id": key_id })
+        }
+    }
 }
 
 fn activity_label(status: ActivityStatus) -> &'static str {

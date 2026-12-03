@@ -30,6 +30,13 @@ directories = "6"
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Update check (ADR-015). `ring` verifies the ed25519 release signature and
+# hashes the manifest and the archive; it is also the crypto provider of
+# `ureq`'s rustls, so no second crypto stack is added. No OpenSSL: the Linux
+# binary stays self-contained. `gzip` is off on purpose: manifests are tiny.
+base64 = "0.22"
+ring = "0.17"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 tempfile = "3"

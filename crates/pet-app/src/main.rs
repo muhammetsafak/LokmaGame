@@ -11,6 +11,8 @@
 //!   summary, saves and exits. No window.
 //! - `lokmagame --headless`: runs the engine and the sensors without a
 //!   window until Ctrl+C.
+//! - `lokmagame --check-update`: asks the release page once whether a newer
+//!   signed release exists, prints a JSON report and exits. Installs nothing.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -24,10 +26,11 @@ use pet_app::engine::{OpenError, Runtime, RuntimeConfig};
 use pet_app::paths::DataPaths;
 use pet_app::startup::StartupError;
 use pet_app::ui::{self, UiOptions};
+use pet_app::update;
 use pet_core::Rules;
 use pet_sources::{system_idle_source, system_usage_providers};
 
-const USAGE: &str = "usage: lokmagame [--diagnose | --headless]
+const USAGE: &str = "usage: lokmagame [--diagnose | --headless | --check-update]
        lokmagame [--start-hidden] [--exit-after <seconds>] [--screenshot <file.ppm> [--with-menu]]";
 
 /// Output for the terminal modes.
@@ -86,12 +89,17 @@ enum Mode {
     Window(UiOptions),
     Headless,
     Diagnose,
+    CheckUpdate,
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse_args(&args) {
         Ok(Mode::Window(options)) => run_window(options),
+        Ok(Mode::CheckUpdate) => {
+            console::attach();
+            run_check_update()
+        }
         Ok(Mode::Headless) => {
             console::attach();
             run_headless()
@@ -112,6 +120,7 @@ fn parse_args(args: &[String]) -> Result<Mode, String> {
     match args {
         [flag] if flag == "--diagnose" => return Ok(Mode::Diagnose),
         [flag] if flag == "--headless" => return Ok(Mode::Headless),
+        [flag] if flag == "--check-update" => return Ok(Mode::CheckUpdate),
         _ => {}
     }
     let mut options = UiOptions::default();
@@ -180,6 +189,26 @@ fn run_diagnose() -> ExitCode {
             }
         },
         Err(err) => report_open_error(&err),
+    }
+}
+
+/// `--check-update`: one update check against the network, a JSON report on
+/// stdout, nothing installed. Exits non-zero when the check failed (network,
+/// signature, manifest); an available update is a success. No window, no
+/// state files, no instance lock.
+fn run_check_update() -> ExitCode {
+    let (report, ok) = update::run_check_update();
+    match serde_json::to_string_pretty(&report) {
+        Ok(text) => println!("{text}"),
+        Err(err) => {
+            eprintln!("lokmagame: cannot print the report: {err}");
+            return ExitCode::FAILURE;
+        }
+    }
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 

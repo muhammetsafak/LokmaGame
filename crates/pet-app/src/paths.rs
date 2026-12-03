@@ -88,6 +88,11 @@ impl DataPaths {
         self.dir.join("cursors.json")
     }
 
+    /// User preferences (see `settings`).
+    pub fn settings_file(&self) -> PathBuf {
+        self.dir.join("settings.json")
+    }
+
     /// Single-instance lock.
     pub fn lock_file(&self) -> PathBuf {
         self.dir.join("lokmagame.lock")

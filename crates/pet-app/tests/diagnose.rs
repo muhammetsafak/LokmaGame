@@ -148,6 +148,72 @@ fn the_summary_names_the_idle_source_and_the_data_dir() {
 }
 
 #[test]
+fn the_summary_reports_the_update_settings_without_touching_the_network() {
+    let sandbox = Sandbox::new();
+    let summary = sandbox.diagnose_binary();
+    assert_eq!(summary["update"]["enabled"], true, "on by default");
+    let key_id = summary["update"]["key_id"].as_str().unwrap();
+    assert!(key_id.starts_with("SHA256:"), "{key_id}");
+    let mut keys: Vec<_> = summary["update"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["enabled", "key_id"]);
+
+    // An override that would fail loudly if the run tried to use it.
+    let output = Command::new(env!("CARGO_BIN_EXE_lokmagame"))
+        .arg("--diagnose")
+        .env("LOKMAGAME_DATA_DIR", &sandbox.data)
+        .env("CLAUDE_CONFIG_DIR", &sandbox.claude)
+        .env("CODEX_HOME", &sandbox.codex)
+        .env("LOKMAGAME_UPDATE_URL", "http://example.invalid/")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+}
+
+#[test]
+fn the_summary_follows_settings_json_for_update_checks() {
+    let sandbox = Sandbox::new();
+    fs::create_dir_all(&sandbox.data).unwrap();
+    fs::write(
+        sandbox.data.join("settings.json"),
+        br#"{"schema_version": 1, "update_check_enabled": false}"#,
+    )
+    .unwrap();
+    let summary = sandbox.diagnose_binary();
+    assert_eq!(summary["update"]["enabled"], false);
+}
+
+#[test]
+fn the_summary_does_not_show_a_default_for_a_settings_file_it_cannot_interpret() {
+    // Newer version: the user's choice (off) is in a file this build cannot
+    // read; showing the default (on) would present it as if chosen.
+    let sandbox = Sandbox::new();
+    fs::create_dir_all(&sandbox.data).unwrap();
+    let future = br#"{"schema_version": 99, "update_check_enabled": false}"#;
+    fs::write(sandbox.data.join("settings.json"), future).unwrap();
+    let summary = sandbox.diagnose_binary();
+    assert!(summary["update"]["enabled"].is_null(), "{summary}");
+    assert_eq!(summary["update"]["reason"], "newer_settings_version");
+    assert!(summary["update"]["key_id"].is_string());
+    assert_eq!(
+        fs::read(sandbox.data.join("settings.json")).unwrap(),
+        future
+    );
+
+    // Unreadable: a directory sits where the file should be.
+    let sandbox = Sandbox::new();
+    fs::create_dir_all(sandbox.data.join("settings.json")).unwrap();
+    let summary = sandbox.diagnose_binary();
+    assert!(summary["update"]["enabled"].is_null(), "{summary}");
+    assert_eq!(summary["update"]["reason"], "settings_unreadable");
+}
+
+#[test]
 fn the_binary_rejects_unknown_arguments_without_touching_the_data_dir() {
     let sandbox = Sandbox::new();
     let output = sandbox.run_binary(&["--bogus"]);
