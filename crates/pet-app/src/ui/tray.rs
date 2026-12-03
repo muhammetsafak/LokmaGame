@@ -5,7 +5,7 @@
 //! forwarded over a channel and the app is woken with `request_repaint`, which
 //! also reaches an app whose window is hidden. Nothing here touches the game.
 //!
-//! A Win32 menu that is open freezes the event loop (spike finding), so
+//! A Win32 menu that is open freezes the event loop (observed on Windows), so
 //! nothing time-critical may live on the UI thread: the engine and the sensors
 //! run on their own threads.
 

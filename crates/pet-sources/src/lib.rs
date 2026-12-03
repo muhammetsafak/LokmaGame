@@ -2,9 +2,9 @@
 //!
 //! - OS idle time ([`idle`]): it asks the operating system how long the user
 //!   has been away, and never listens to individual keyboard or mouse events
-//!   (ADR-003: no hooks, no extra permissions).
+//!   (no hooks, no extra permissions).
 //! - AI token usage ([`usage`]): periodic scans of the local records of AI
-//!   coding tools, counting tokens only (ADR-004).
+//!   coding tools, counting tokens only.
 
 pub mod idle;
 pub mod usage;

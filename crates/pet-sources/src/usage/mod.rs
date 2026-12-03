@@ -1,4 +1,4 @@
-//! AI token usage, read from the local records of AI coding tools (ADR-004).
+//! AI token usage, read from the local records of AI coding tools.
 //!
 //! A [`UsageProvider`] scans one tool's records and reports how many tokens
 //! appeared since the previous scan. Providers only ever read the token

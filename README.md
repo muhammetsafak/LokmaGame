@@ -7,6 +7,17 @@ self-contained binary per platform, no network access.
 
 The pet is drawn in code, the menus are in Turkish.
 
+> **Status: early version (version 0.1.0, pre-release software).** The game was
+> developed and tried out on Windows. On macOS and Linux the
+> build and the tests pass in CI, but the window, the tray icon, the idle
+> measurement and start at login have not yet been run and checked by hand on
+> those systems. The Codex CLI log format has not been checked against a real
+> Codex session log; the reader follows community documentation.
+>
+> This project is not affiliated with Anthropic or OpenAI. The local log formats
+> of Claude Code and Codex CLI are not an official or stable interface and may
+> change, which can break the token readers.
+
 - [Installing](#installing)
 - [Using it](#using-it)
 - [Start at login](#start-at-login)
@@ -15,16 +26,20 @@ The pet is drawn in code, the menus are in Turkish.
 - [Command line and environment](#command-line-and-environment)
 - [Building from source](#building-from-source)
 - [Where the data lives, and uninstalling](#where-the-data-lives-and-uninstalling)
+- [License](#license)
 
 ## Installing
 
-Download the archive for your platform from the
-[releases page](https://github.com/muhammetsafak/LokmaGame/releases) and unpack
-it. The releases are **not signed** (no Windows code-signing certificate, no
+Ready-made binaries are published on the
+[releases page](https://github.com/muhammetsafak/LokmaGame/releases) when a
+version is tagged. If the page is empty, or has no archive for your platform,
+build it from source: see [Building from source](#building-from-source).
+
+The release archives are **unsigned** (no Windows code-signing certificate, no
 Apple Developer ID), so the operating system warns the first time you start one.
-That is expected for this build; the warnings below are how to get past them if
-you decide to trust it. The `SHA256SUMS.txt` next to the downloads lets you check
-the files were not altered in transit.
+The steps below are how to get past those warnings if you decide to trust the
+build. A `SHA256SUMS.txt` is attached to each release so you can check that the
+files were not altered in transit.
 
 ### Windows
 
@@ -147,10 +162,10 @@ mouse hook.
   stored and not logged (the read positions keep a short hash of each reply id,
   not the id). Usage from before the game was first started is not counted.
 
-**Written:** only the game's own files, in its data directory (see
+**Written:** the game's own files, in its data directory (see
 [below](#where-the-data-lives-and-uninstalling)): the pet's state, the read
 positions in the AI logs, and a lock file. Plus the start-at-login entry if you
-switch it on.
+switch it on, and the file you name with `--screenshot` if you use that option.
 
 **Not read:** the contents of your conversations, your code, your files, your
 keystrokes, your screen, your clipboard, your browser.
@@ -169,8 +184,10 @@ keystrokes, your screen, your clipboard, your browser.
   dependency. KDE shows it out of the box. GNOME needs the *AppIndicator and
   KStatusNotifierItem Support* extension. Without a tray icon the menu entry
   *Gizle* is disabled, because nothing could bring the window back.
-- macOS, Ubuntu (X11) and GNOME/KDE Wayland have been compiled but not yet run;
-  Windows 11 is the platform the game was developed and tested on.
+- On macOS and Linux (X11 and Wayland) CI only builds the app and runs the
+  tests, which open no window; the app itself has not yet been run in a real
+  desktop session on those systems. Windows 11 is the platform the game was
+  developed and tested on.
 
 ## Command line and environment
 
@@ -224,3 +241,10 @@ autostart), `packaging/` (macOS `Info.plist`, Linux `.desktop`),
 It holds `pet.json` (the pet), `cursors.json` (read positions in the AI logs),
 their `.bak` copies and `lokmagame.lock`. To uninstall: switch *Açılışta
 başlat* off, quit, delete the program and, to forget the pet, the data directory.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md). To report a security issue,
+see [SECURITY.md](SECURITY.md).

@@ -8,6 +8,7 @@ edition.workspace = true
 # lock) needs 1.89.
 rust-version = "1.95"
 publish.workspace = true
+license.workspace = true
 repository.workspace = true
 
 [lib]
@@ -24,7 +25,7 @@ pet-sources = { path = "../pet-sources" }
 # `--headless` only: Ctrl+C asks the engine for its final save.
 ctrlc = "3"
 directories = "6"
-# Window and drawing (ADR-001). No wgpu, no accesskit: the glow backend keeps the
+# Window and drawing. No wgpu, no accesskit: the glow backend keeps the
 # idle footprint small and the app draws everything with egui shapes.
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 serde = { version = "1", features = ["derive"] }
@@ -40,7 +41,7 @@ tray-icon = "0.27"
 # Linux: pure D-Bus StatusNotifierItem backend (ksni); no GTK / appindicator.
 [target.'cfg(target_os = "linux")'.dependencies]
 tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
-# The winit that eframe uses; only needed to force the X11 backend (ADR-002).
+# The winit that eframe uses; only needed to force the X11 backend.
 winit = { version = "0.30", default-features = false, features = ["x11", "wayland"] }
 
 # Monitor work areas (to pull a saved window position back onto a screen), the

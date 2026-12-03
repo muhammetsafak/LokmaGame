@@ -47,8 +47,8 @@ pub fn viewport(saved: Option<WindowPosition>, start_hidden: bool) -> ViewportBu
     builder
 }
 
-/// Environment variable that opts into the native Wayland backend on Linux
-/// (ADR-002). Any value except empty or `0` turns it on.
+/// Environment variable that opts into the native Wayland backend on Linux.
+/// Any value except empty or `0` turns it on.
 #[cfg(target_os = "linux")]
 pub const ENV_NATIVE_WAYLAND: &str = "LOKMAGAME_WAYLAND";
 
@@ -58,7 +58,7 @@ fn wants_native_wayland(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|value| !value.is_empty() && value != "0")
 }
 
-/// Native window options. On Linux the X11 backend is forced (ADR-002): in a
+/// Native window options. On Linux the X11 backend is forced: in a
 /// Wayland session that means XWayland, where "always on top" works. Setting
 /// `LOKMAGAME_WAYLAND=1` leaves the choice to winit (native Wayland in a
 /// Wayland session), where "always on top" is not guaranteed.

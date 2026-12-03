@@ -2,7 +2,7 @@ name: Release
 
 # A tag `vX.Y.Z` builds one artefact per platform, each on its own runner (no
 # cross-compiling), and attaches them to a DRAFT release. A person reads the
-# draft and publishes it. The MVP is unsigned (ADR-007): macOS gets an ad-hoc
+# draft and publishes it. The MVP is unsigned: macOS gets an ad-hoc
 # signature (needed for Apple silicon to run the app at all), Windows gets none.
 
 on:
@@ -78,7 +78,7 @@ jobs:
           name="lokmagame-${version}-${{ matrix.name }}"
           mkdir -p "dist/${name}"
           cp target/release/lokmagame "dist/${name}/"
-          cp packaging/linux/lokmagame.desktop README.md "dist/${name}/"
+          cp packaging/linux/lokmagame.desktop README.md LICENSE "dist/${name}/"
           tar -C dist -czf "dist/${name}.tar.gz" "${name}"
           rm -rf "dist/${name}"
 
@@ -89,7 +89,7 @@ jobs:
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
           $name = "lokmagame-$version-${{ matrix.name }}"
           New-Item -ItemType Directory -Path "dist/$name" | Out-Null
-          Copy-Item target/release/lokmagame.exe, README.md -Destination "dist/$name"
+          Copy-Item target/release/lokmagame.exe, README.md, LICENSE -Destination "dist/$name"
           Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
           Remove-Item -Recurse "dist/$name"
 
@@ -102,7 +102,7 @@ jobs:
           mkdir -p "${app}/Contents/MacOS"
           cp target/release/lokmagame "${app}/Contents/MacOS/lokmagame"
           sed "s/__VERSION__/${version}/g" packaging/macos/Info.plist > "${app}/Contents/Info.plist"
-          cp README.md "dist/${name}/"
+          cp README.md LICENSE "dist/${name}/"
           # Ad-hoc signature ("-"): no identity, no notarization.
           codesign --force --deep --sign - "${app}"
           codesign --verify --deep --strict "${app}"

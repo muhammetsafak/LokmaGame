@@ -1,5 +1,5 @@
-# Cargo build output (workspace root and spikes)
+# Cargo build output
 target/
 
-# Project SSOT lives in a separate private repository
+# Project planning docs live in a separate private repository
 .ssot/

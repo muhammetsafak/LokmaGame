@@ -543,7 +543,7 @@ impl Engine {
     }
 
     /// Advances the state to `now_ms`. A clock that moved backwards only
-    /// re-anchors: no decay, no points (ADR-005).
+    /// re-anchors: no decay, no points.
     fn catch_up(&mut self, now_ms: i64) {
         let elapsed = now_ms.saturating_sub(self.advanced_at_ms);
         if elapsed > 0 {

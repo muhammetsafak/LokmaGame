@@ -1,8 +1,8 @@
 //! macOS: `CGEventSourceSecondsSinceLastEventType` over the combined session
 //! state. It only reports a time since the last event; it does not install an
 //! event tap, so no Input Monitoring / Accessibility prompt is expected.
-//! Not yet confirmed on a real machine (see the spike result table): if it
-//! does prompt, this file is reopened before the UI phase.
+//! Not yet confirmed on a real machine: if it does prompt, this approach
+//! needs to be reconsidered.
 
 use std::time::Duration;
 
