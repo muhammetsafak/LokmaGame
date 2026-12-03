@@ -55,3 +55,38 @@ impl InstanceLock {
         }
     }
 }
+
+impl Drop for InstanceLock {
+    /// Releases the lock explicitly instead of relying on the file being
+    /// closed. On Unix the lock belongs to the open file description, so a
+    /// child process forked while the lock was held (before its `exec` closes
+    /// the inherited descriptor) would otherwise keep it alive for a moment
+    /// after this handle is gone, and an immediate re-acquire would fail.
+    fn drop(&mut self) {
+        let _ = self._file.unlock();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A second handle to the same open file (what a forked child holds until
+    /// its `exec`) must not keep the lock alive once the owner is dropped.
+    #[test]
+    fn dropping_the_lock_frees_it_even_while_a_duplicate_handle_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("instance.lock");
+
+        let lock = InstanceLock::acquire(&path).unwrap();
+        let duplicate = lock._file.try_clone().unwrap();
+        assert!(matches!(
+            InstanceLock::acquire(&path),
+            Err(LockError::AlreadyRunning)
+        ));
+
+        drop(lock);
+        InstanceLock::acquire(&path).expect("lock is free again");
+        drop(duplicate);
+    }
+}
