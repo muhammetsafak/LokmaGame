@@ -7,7 +7,7 @@ self-contained binary per platform, no network access.
 
 The pet is drawn in code, the menus are in Turkish.
 
-> **Status: early version (version 0.1.0, pre-release software).** The game was
+> **Status: early, pre-release software.** The game was
 > developed and tried out on Windows. On macOS and Linux the
 > build and the tests pass in CI, but the window, the tray icon, the idle
 > measurement and start at login have not yet been run and checked by hand on
