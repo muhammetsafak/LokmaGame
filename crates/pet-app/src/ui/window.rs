@@ -33,7 +33,7 @@ const SANE_COORDINATE: f32 = 30_000.0;
 /// The window, restored to `saved` when there is one.
 pub fn viewport(saved: Option<WindowPosition>, start_hidden: bool) -> ViewportBuilder {
     let mut builder = ViewportBuilder::default()
-        .with_title("VirtualGame")
+        .with_title("Lokma Game")
         .with_inner_size(WINDOW_SIZE)
         .with_resizable(false)
         .with_decorations(false)
@@ -50,7 +50,7 @@ pub fn viewport(saved: Option<WindowPosition>, start_hidden: bool) -> ViewportBu
 /// Environment variable that opts into the native Wayland backend on Linux
 /// (ADR-002). Any value except empty or `0` turns it on.
 #[cfg(target_os = "linux")]
-pub const ENV_NATIVE_WAYLAND: &str = "VIRTUALGAME_WAYLAND";
+pub const ENV_NATIVE_WAYLAND: &str = "LOKMAGAME_WAYLAND";
 
 /// Whether the variable's value asks for native Wayland.
 #[cfg(target_os = "linux")]
@@ -60,7 +60,7 @@ fn wants_native_wayland(value: Option<&std::ffi::OsStr>) -> bool {
 
 /// Native window options. On Linux the X11 backend is forced (ADR-002): in a
 /// Wayland session that means XWayland, where "always on top" works. Setting
-/// `VIRTUALGAME_WAYLAND=1` leaves the choice to winit (native Wayland in a
+/// `LOKMAGAME_WAYLAND=1` leaves the choice to winit (native Wayland in a
 /// Wayland session), where "always on top" is not guaranteed.
 pub fn native_options(viewport: ViewportBuilder) -> eframe::NativeOptions {
     #[allow(unused_mut)]

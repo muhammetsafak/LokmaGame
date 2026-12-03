@@ -9,15 +9,15 @@ use directories::ProjectDirs;
 
 /// When set (and non-empty) this directory is used instead of the platform
 /// data directory. Tests and portable setups rely on it.
-pub const ENV_DATA_DIR: &str = "VIRTUALGAME_DATA_DIR";
+pub const ENV_DATA_DIR: &str = "LOKMAGAME_DATA_DIR";
 
 // `ProjectDirs` qualifier / organization. Both are intentionally empty (the
-// final values are a product decision), giving `%LOCALAPPDATA%\VirtualGame\data`
-// on Windows, `~/Library/Application Support/VirtualGame` on macOS and
-// `$XDG_DATA_HOME/virtualgame` on Linux.
+// final values are a product decision), giving `%LOCALAPPDATA%\LokmaGame\data`
+// on Windows, `~/Library/Application Support/LokmaGame` on macOS and
+// `$XDG_DATA_HOME/lokmagame` on Linux.
 const QUALIFIER: &str = "";
 const ORGANIZATION: &str = "";
-const APPLICATION: &str = "VirtualGame";
+const APPLICATION: &str = "LokmaGame";
 
 #[derive(Debug)]
 pub enum PathsError {
@@ -61,7 +61,7 @@ impl DataPaths {
         Self { dir: dir.into() }
     }
 
-    /// Resolves the directory from `VIRTUALGAME_DATA_DIR` or the platform
+    /// Resolves the directory from `LOKMAGAME_DATA_DIR` or the platform
     /// default. Does not create it.
     pub fn resolve() -> Result<Self, PathsError> {
         let platform = ProjectDirs::from(QUALIFIER, ORGANIZATION, APPLICATION)
@@ -90,6 +90,6 @@ impl DataPaths {
 
     /// Single-instance lock.
     pub fn lock_file(&self) -> PathBuf {
-        self.dir.join("virtualgame.lock")
+        self.dir.join("lokmagame.lock")
     }
 }

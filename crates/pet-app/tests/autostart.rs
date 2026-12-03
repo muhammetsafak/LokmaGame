@@ -14,9 +14,7 @@ use pet_app::autostart::{
 };
 
 fn exe() -> PathBuf {
-    std::env::temp_dir()
-        .join("Virtual Game")
-        .join("virtualgame")
+    std::env::temp_dir().join("Lokma Game").join("lokmagame")
 }
 
 fn launch() -> Launch {
@@ -128,7 +126,7 @@ fn the_requested_state_is_applied_whatever_the_entry_looks_like_now() {
 #[test]
 fn turning_it_on_again_rewrites_a_stale_entry() {
     let (mut autostart, store) = with_fake();
-    store.0.borrow_mut().entry = Some("/somewhere/else/virtualgame".into());
+    store.0.borrow_mut().entry = Some("/somewhere/else/lokmagame".into());
     autostart.set_enabled(true).unwrap();
     assert_eq!(store.state().entry.as_deref(), Some(launch().exe()));
 }
@@ -156,7 +154,7 @@ fn a_failed_change_is_reported_and_leaves_the_entry_alone() {
 
 #[test]
 fn a_relative_program_path_is_refused() {
-    let err = Launch::new(std::path::Path::new("virtualgame")).unwrap_err();
+    let err = Launch::new(std::path::Path::new("lokmagame")).unwrap_err();
     assert!(matches!(err, AutostartError::UnusablePath(_)));
 }
 
@@ -175,14 +173,14 @@ fn a_path_with_a_line_break_or_other_control_character_is_refused() {
 
 #[test]
 fn a_macos_translocated_path_is_refused_with_its_own_error() {
-    let path = "/private/var/folders/ab/cd/T/AppTranslocation/6F2C1D9E-0000-4000-8000-0123456789AB/d/VirtualGame.app/Contents/MacOS/virtualgame";
+    let path = "/private/var/folders/ab/cd/T/AppTranslocation/6F2C1D9E-0000-4000-8000-0123456789AB/d/LokmaGame.app/Contents/MacOS/lokmagame";
     assert!(pet_app::autostart::is_translocated(path));
     let err = Launch::new(std::path::Path::new(path)).unwrap_err();
     assert!(matches!(err, AutostartError::Translocated(_)), "{err}");
     assert!(err.to_string().contains("Applications"));
 
     assert!(!pet_app::autostart::is_translocated(
-        "/Applications/VirtualGame.app/Contents/MacOS/virtualgame"
+        "/Applications/LokmaGame.app/Contents/MacOS/lokmagame"
     ));
 }
 
@@ -210,7 +208,7 @@ fn the_desktop_entry_quotes_the_path_and_has_the_required_keys() {
     let text = desktop_entry(&launch());
     assert!(text.starts_with("[Desktop Entry]\n"));
     assert!(text.contains("\nType=Application\n"));
-    assert!(text.contains("\nName=VirtualGame\n"));
+    assert!(text.contains("\nName=Lokma Game\n"));
     assert!(text.contains("\nTerminal=false\n"));
     let exec = text
         .lines()
@@ -218,7 +216,7 @@ fn the_desktop_entry_quotes_the_path_and_has_the_required_keys() {
         .expect("an Exec line");
     assert!(exec.starts_with('"') && exec.ends_with('"'), "{exec}");
     // A path with a space stays one quoted argument.
-    assert!(exec.contains("Virtual Game"));
+    assert!(exec.contains("Lokma Game"));
 }
 
 #[test]
@@ -324,7 +322,7 @@ fn enabling_twice_replaces_the_file_and_leaves_no_temporary_one() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = FileStore::xdg_in(dir.path());
     store.enable(&launch()).unwrap();
-    let moved = Launch::new(&std::env::temp_dir().join("moved").join("virtualgame")).unwrap();
+    let moved = Launch::new(&std::env::temp_dir().join("moved").join("lokmagame")).unwrap();
     store.enable(&moved).unwrap();
     assert_eq!(
         std::fs::read_to_string(store.path()).unwrap(),

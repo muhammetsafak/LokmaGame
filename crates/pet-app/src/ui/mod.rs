@@ -125,7 +125,7 @@ pub fn run(runtime: Runtime, rules: Rules, options: UiOptions) -> Result<(), UiE
     let saved = runtime.snapshot().window_position;
     let native = window::native_options(window::viewport(saved, options.start_hidden));
     eframe::run_native(
-        "VirtualGame",
+        "Lokma Game",
         native,
         Box::new(move |cc| Ok(Box::new(PetApp::new(cc, runtime, rules, options, saved)))),
     )
@@ -194,7 +194,7 @@ impl PetApp {
         let tray = match Tray::new(&cc.egui_ctx) {
             Ok(tray) => Some(tray),
             Err(err) => {
-                eprintln!("virtualgame: the tray icon is unavailable: {err}");
+                eprintln!("lokmagame: the tray icon is unavailable: {err}");
                 None
             }
         };
@@ -213,7 +213,7 @@ impl PetApp {
             Ok(autostart) => Some(autostart),
             Err(err) => {
                 autostart_needs_install = matches!(err, AutostartError::Translocated(_));
-                eprintln!("virtualgame: {err}");
+                eprintln!("lokmagame: {err}");
                 None
             }
         };
@@ -290,7 +290,7 @@ impl PetApp {
                 .and_then(|autostart| match autostart.is_enabled() {
                     Ok(enabled) => Some(enabled),
                     Err(err) => {
-                        eprintln!("virtualgame: {err}");
+                        eprintln!("lokmagame: {err}");
                         None
                     }
                 });
@@ -323,7 +323,7 @@ impl PetApp {
                 self.set_toast(text.to_owned(), ToastKind::Info, now);
             }
             Err(err) => {
-                eprintln!("virtualgame: {err}");
+                eprintln!("lokmagame: {err}");
                 self.refresh_autostart();
                 self.set_toast(
                     "Açılışta başlatma değiştirilemedi".to_owned(),
@@ -467,7 +467,7 @@ impl PetApp {
                 let done = Arc::clone(&self.shot_done);
                 ctx.request_screenshot(move |image| {
                     if let Err(err) = write_ppm(&path, &image) {
-                        eprintln!("virtualgame: cannot write the screenshot: {err}");
+                        eprintln!("lokmagame: cannot write the screenshot: {err}");
                     }
                     done.store(true, Ordering::SeqCst);
                 });

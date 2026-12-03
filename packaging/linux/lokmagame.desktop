@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=VirtualGame
+Name=Lokma Game
 Comment=Desktop virtual pet
-Exec=virtualgame
+Exec=lokmagame
 Terminal=false
 Categories=Game;
 StartupNotify=false

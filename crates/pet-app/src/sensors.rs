@@ -112,7 +112,7 @@ impl SensorWorker {
                 match slot.provider.restore_cursors(state) {
                     Ok(()) => slot.accepted = Some(state.clone()),
                     Err(err) => {
-                        eprintln!("virtualgame: ignoring the stored cursors of {name}: {err}");
+                        eprintln!("lokmagame: ignoring the stored cursors of {name}: {err}");
                     }
                 }
             }

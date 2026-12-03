@@ -1,4 +1,4 @@
-# VirtualGame
+# Lokma Game
 
 A virtual pet that lives in a small transparent window on your desktop. It earns
 points while you use your computer and while you use AI coding tools, and you
@@ -18,16 +18,17 @@ The pet is drawn in code, the menus are in Turkish.
 
 ## Installing
 
-Download the archive for your platform from the releases page and unpack it. The
-releases are **not signed** (no Windows code-signing certificate, no Apple
-Developer ID), so the operating system warns the first time you start one. That
-is expected for this build; the warnings below are how to get past them if you
-decide to trust it. The `SHA256SUMS.txt` next to the downloads lets you check the
-files were not altered in transit.
+Download the archive for your platform from the
+[releases page](https://github.com/muhammetsafak/LokmaGame/releases) and unpack
+it. The releases are **not signed** (no Windows code-signing certificate, no
+Apple Developer ID), so the operating system warns the first time you start one.
+That is expected for this build; the warnings below are how to get past them if
+you decide to trust it. The `SHA256SUMS.txt` next to the downloads lets you check
+the files were not altered in transit.
 
 ### Windows
 
-`virtualgame-<version>-windows-x86_64.zip` holds `virtualgame.exe`. It is the
+`lokmagame-<version>-windows-x86_64.zip` holds `lokmagame.exe`. It is the
 only file you need: copy it anywhere and run it.
 
 Windows SmartScreen shows "Windows protected your PC". Choose **More info**, then
@@ -36,45 +37,45 @@ Windows SmartScreen shows "Windows protected your PC". Choose **More info**, the
 The program is a GUI program, so it opens no console window. One consequence
 for the terminal modes (see [Command line](#command-line-and-environment)):
 `cmd` and PowerShell do not wait for it, so the prompt can come back before the
-output of `virtualgame.exe --diagnose` appears and `%ERRORLEVEL%` is not
+output of `lokmagame.exe --diagnose` appears and `%ERRORLEVEL%` is not
 reliable. To wait for it, use
 
 ```
-start /wait virtualgame.exe --diagnose
+start /wait lokmagame.exe --diagnose
 ```
 
-in `cmd`, or `.\virtualgame.exe --diagnose | Out-Host` in PowerShell.
+in `cmd`, or `.\lokmagame.exe --diagnose | Out-Host` in PowerShell.
 
 ### macOS
 
-`virtualgame-<version>-macos-arm64.zip` (Apple silicon) and
-`virtualgame-<version>-macos-x86_64.zip` (Intel) hold `VirtualGame.app`. The app
+`lokmagame-<version>-macos-arm64.zip` (Apple silicon) and
+`lokmagame-<version>-macos-x86_64.zip` (Intel) hold `LokmaGame.app`. The app
 carries an ad-hoc signature, which is only enough for the system to run it; it is
 not notarized. Drag it to Applications (start it from there, not from the
 zip or Downloads: see [Start at login](#start-at-login)), then:
 
 1. Open it once. macOS refuses and says it cannot verify the app.
 2. Open **System Settings, Privacy & Security**, scroll to the message about
-   "VirtualGame" and click **Open Anyway**, then confirm. (Since macOS 15 the old
+   "Lokma Game" and click **Open Anyway**, then confirm. (Since macOS 15 the old
    Control-click, Open trick no longer bypasses this.)
 
 The app has no Dock icon; it lives in the menu bar (tray icon) and its window.
 
 ### Linux
 
-`virtualgame-<version>-linux-x86_64.tar.gz` holds `virtualgame` and a
-`virtualgame.desktop` entry. It is built on Ubuntu 22.04, so it runs on any
+`lokmagame-<version>-linux-x86_64.tar.gz` holds `lokmagame` and a
+`lokmagame.desktop` entry. It is built on Ubuntu 22.04, so it runs on any
 distribution with a glibc at least that new. It needs an X11 or Wayland session
 and OpenGL; both are present on a normal desktop.
 
 ```
-tar -xzf virtualgame-<version>-linux-x86_64.tar.gz
-cd virtualgame-<version>-linux-x86_64
-./virtualgame
+tar -xzf lokmagame-<version>-linux-x86_64.tar.gz
+cd lokmagame-<version>-linux-x86_64
+./lokmagame
 ```
 
-To get it into the application menu, copy `virtualgame` somewhere on your `PATH`
-(for example `~/.local/bin`) and `virtualgame.desktop` to
+To get it into the application menu, copy `lokmagame` somewhere on your `PATH`
+(for example `~/.local/bin`) and `lokmagame.desktop` to
 `~/.local/share/applications/`. See [Linux and Wayland](#linux-and-wayland) for
 the tray icon and for window behaviour on Wayland.
 
@@ -100,9 +101,9 @@ Off by default. Switch it on and off from the pet's right-click menu
 
 | System | Entry |
 |---|---|
-| Windows | the value `VirtualGame` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, plus the flag Windows keeps for it under `...\Explorer\StartupApproved\Run` |
-| macOS | the launch agent `~/Library/LaunchAgents/dev.virtualgame.pet.plist` |
-| Linux | `$XDG_CONFIG_HOME/autostart/virtualgame.desktop` (`~/.config/autostart/`) |
+| Windows | the value `LokmaGame` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, plus the flag Windows keeps for it under `...\Explorer\StartupApproved\Run` |
+| macOS | the launch agent `~/Library/LaunchAgents/io.github.muhammetsafak.lokmagame.plist` |
+| Linux | `$XDG_CONFIG_HOME/autostart/lokmagame.desktop` (`~/.config/autostart/`) |
 
 The menu reads the entry again every time it opens, so it shows what the system
 will really do:
@@ -157,7 +158,7 @@ keystrokes, your screen, your clipboard, your browser.
 ## Linux and Wayland
 
 - **Window.** The game asks for the X11 backend. In a Wayland session that means
-  XWayland, where "always on top" works. Set `VIRTUALGAME_WAYLAND=1` to use native
+  XWayland, where "always on top" works. Set `LOKMAGAME_WAYLAND=1` to use native
   Wayland instead; there the compositor decides and an always-on-top window is
   **not guaranteed**: on GNOME and KDE it may sit behind other windows.
 - **Idle time on Wayland** needs the `ext-idle-notify-v1` protocol (KDE Plasma,
@@ -174,12 +175,12 @@ keystrokes, your screen, your clipboard, your browser.
 ## Command line and environment
 
 ```
-virtualgame                          # the desktop pet
-virtualgame --diagnose               # print a JSON summary (state, idle source, providers) and exit
-virtualgame --headless               # run engine and sensors without a window, until Ctrl+C
-virtualgame --start-hidden           # start with the window hidden (the tray shows it)
-virtualgame --exit-after <seconds>   # quit by itself (saves on the way out)
-virtualgame --screenshot <file.ppm> [--with-menu]   # write one frame and quit
+lokmagame                          # the desktop pet
+lokmagame --diagnose               # print a JSON summary (state, idle source, providers) and exit
+lokmagame --headless               # run engine and sensors without a window, until Ctrl+C
+lokmagame --start-hidden           # start with the window hidden (the tray shows it)
+lokmagame --exit-after <seconds>   # quit by itself (saves on the way out)
+lokmagame --screenshot <file.ppm> [--with-menu]   # write one frame and quit
 ```
 
 On Windows `--diagnose` and `--headless` print into the terminal that started
@@ -187,10 +188,10 @@ them; see the note under [Installing, Windows](#windows).
 
 | Variable | Meaning |
 |---|---|
-| `VIRTUALGAME_DATA_DIR` | Use this directory for the game's files instead of the default. |
+| `LOKMAGAME_DATA_DIR` | Use this directory for the game's files instead of the default. |
 | `CLAUDE_CONFIG_DIR` | Where Claude Code keeps its data (default `~/.claude`). |
 | `CODEX_HOME` | Where Codex CLI keeps its data (default `~/.codex`). |
-| `VIRTUALGAME_WAYLAND` | Linux: `1` selects native Wayland. |
+| `LOKMAGAME_WAYLAND` | Linux: `1` selects native Wayland. |
 
 ## Building from source
 
@@ -198,7 +199,7 @@ Needs Rust 1.95 or newer (the repository's `rust-toolchain.toml` selects the
 stable channel).
 
 ```
-cargo build --release -p pet-app      # target/release/virtualgame[.exe]
+cargo build --release -p pet-app      # target/release/lokmagame[.exe]
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
@@ -216,10 +217,10 @@ autostart), `packaging/` (macOS `Info.plist`, Linux `.desktop`),
 
 | System | Default data directory |
 |---|---|
-| Windows | `%LOCALAPPDATA%\VirtualGame\data` |
-| macOS | `~/Library/Application Support/VirtualGame` |
-| Linux | `$XDG_DATA_HOME/virtualgame` (`~/.local/share/virtualgame`) |
+| Windows | `%LOCALAPPDATA%\LokmaGame\data` |
+| macOS | `~/Library/Application Support/LokmaGame` |
+| Linux | `$XDG_DATA_HOME/lokmagame` (`~/.local/share/lokmagame`) |
 
 It holds `pet.json` (the pet), `cursors.json` (read positions in the AI logs),
-their `.bak` copies and `virtualgame.lock`. To uninstall: switch *Açılışta
+their `.bak` copies and `lokmagame.lock`. To uninstall: switch *Açılışta
 başlat* off, quit, delete the program and, to forget the pet, the data directory.

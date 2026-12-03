@@ -8,13 +8,14 @@ edition.workspace = true
 # lock) needs 1.89.
 rust-version = "1.95"
 publish.workspace = true
+repository.workspace = true
 
 [lib]
 name = "pet_app"
 path = "src/lib.rs"
 
 [[bin]]
-name = "virtualgame"
+name = "lokmagame"
 path = "src/main.rs"
 
 [dependencies]

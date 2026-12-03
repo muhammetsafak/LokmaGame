@@ -1,6 +1,6 @@
 //! `--diagnose` against synthetic records in temporary directories, both as a
 //! library call and as the real binary. The binary is always started with
-//! `VIRTUALGAME_DATA_DIR`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` pointing into
+//! `LOKMAGAME_DATA_DIR`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` pointing into
 //! the temporary directory, so the real `~/.claude`, `~/.codex` and data
 //! directory are never touched.
 
@@ -57,9 +57,9 @@ impl Sandbox {
     }
 
     fn run_binary(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_virtualgame"))
+        Command::new(env!("CARGO_BIN_EXE_lokmagame"))
             .args(args)
-            .env("VIRTUALGAME_DATA_DIR", &self.data)
+            .env("LOKMAGAME_DATA_DIR", &self.data)
             .env("CLAUDE_CONFIG_DIR", &self.claude)
             .env("CODEX_HOME", &self.codex)
             .output()

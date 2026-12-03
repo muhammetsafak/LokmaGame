@@ -5,11 +5,11 @@
 //! modes (`--diagnose`, `--headless`, usage errors) attach to the console of the
 //! program that started them; see [`console`].
 //!
-//! - `virtualgame`: the desktop pet: a transparent always-on-top window with a
+//! - `lokmagame`: the desktop pet: a transparent always-on-top window with a
 //!   tray icon, backed by the engine and the sensors.
-//! - `virtualgame --diagnose`: loads the state, scans once, prints a JSON
+//! - `lokmagame --diagnose`: loads the state, scans once, prints a JSON
 //!   summary, saves and exits. No window.
-//! - `virtualgame --headless`: runs the engine and the sensors without a
+//! - `lokmagame --headless`: runs the engine and the sensors without a
 //!   window until Ctrl+C.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -27,8 +27,8 @@ use pet_app::ui::{self, UiOptions};
 use pet_core::Rules;
 use pet_sources::{system_idle_source, system_usage_providers};
 
-const USAGE: &str = "usage: virtualgame [--diagnose | --headless]
-       virtualgame [--start-hidden] [--exit-after <seconds>] [--screenshot <file.ppm> [--with-menu]]";
+const USAGE: &str = "usage: lokmagame [--diagnose | --headless]
+       lokmagame [--start-hidden] [--exit-after <seconds>] [--screenshot <file.ppm> [--with-menu]]";
 
 /// Output for the terminal modes.
 ///
@@ -102,7 +102,7 @@ fn main() -> ExitCode {
         }
         Err(message) => {
             console::attach();
-            eprintln!("virtualgame: {message}\n{USAGE}");
+            eprintln!("lokmagame: {message}\n{USAGE}");
             ExitCode::from(2)
         }
     }
@@ -147,7 +147,7 @@ fn parse_args(args: &[String]) -> Result<Mode, String> {
 fn resolve_paths() -> Result<DataPaths, ExitCode> {
     DataPaths::resolve().map_err(|err| {
         console::attach();
-        eprintln!("virtualgame: {err}");
+        eprintln!("lokmagame: {err}");
         ExitCode::FAILURE
     })
 }
@@ -156,9 +156,9 @@ fn report_open_error(err: &OpenError) -> ExitCode {
     console::attach();
     match err {
         OpenError::Startup(StartupError::AlreadyRunning) => {
-            eprintln!("virtualgame: another instance is already running");
+            eprintln!("lokmagame: another instance is already running");
         }
-        other => eprintln!("virtualgame: {other}"),
+        other => eprintln!("lokmagame: {other}"),
     }
     ExitCode::FAILURE
 }
@@ -175,7 +175,7 @@ fn run_diagnose() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(err) => {
-                eprintln!("virtualgame: cannot print the summary: {err}");
+                eprintln!("lokmagame: cannot print the summary: {err}");
                 ExitCode::FAILURE
             }
         },
@@ -207,7 +207,7 @@ fn run_window(options: UiOptions) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             console::attach();
-            eprintln!("virtualgame: {err}");
+            eprintln!("lokmagame: {err}");
             ExitCode::FAILURE
         }
     }
@@ -223,12 +223,12 @@ fn run_headless() -> ExitCode {
     if let Err(err) = ctrlc::set_handler(move || {
         let _ = stop_tx.send(());
     }) {
-        eprintln!("virtualgame: cannot install the Ctrl+C handler: {err}");
+        eprintln!("lokmagame: cannot install the Ctrl+C handler: {err}");
         runtime.shutdown();
         return ExitCode::FAILURE;
     }
 
-    println!("virtualgame: running (Ctrl+C to quit)");
+    println!("lokmagame: running (Ctrl+C to quit)");
     // Waits for Ctrl+C; a timeout prints a status line.
     while stop_rx.recv_timeout(Duration::from_secs(60)).is_err() {
         print_status(&runtime);
@@ -241,7 +241,7 @@ fn run_headless() -> ExitCode {
 fn print_status(runtime: &Runtime) {
     let snapshot = runtime.snapshot();
     println!(
-        "virtualgame: level {}, {} points, hunger {}, happiness {}, energy {}",
+        "lokmagame: level {}, {} points, hunger {}, happiness {}, energy {}",
         snapshot.level.level, snapshot.points, snapshot.hunger, snapshot.happiness, snapshot.energy
     );
 }

@@ -78,7 +78,7 @@ impl Tray {
             .with_menu(Box::new(menu))
             // The menu belongs to the right button; the left one toggles.
             .with_menu_on_left_click(false)
-            .with_tooltip("VirtualGame (sol tık: göster / gizle)")
+            .with_tooltip("Lokma Game (sol tık: göster / gizle)")
             .with_icon(icon_image())
             .build()
             .map_err(|err| err.to_string())?;

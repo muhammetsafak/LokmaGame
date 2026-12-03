@@ -75,10 +75,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           version="${GITHUB_REF_NAME#v}"
-          name="virtualgame-${version}-${{ matrix.name }}"
+          name="lokmagame-${version}-${{ matrix.name }}"
           mkdir -p "dist/${name}"
-          cp target/release/virtualgame "dist/${name}/"
-          cp packaging/linux/virtualgame.desktop README.md "dist/${name}/"
+          cp target/release/lokmagame "dist/${name}/"
+          cp packaging/linux/lokmagame.desktop README.md "dist/${name}/"
           tar -C dist -czf "dist/${name}.tar.gz" "${name}"
           rm -rf "dist/${name}"
 
@@ -87,9 +87,9 @@ jobs:
         shell: pwsh
         run: |
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
-          $name = "virtualgame-$version-${{ matrix.name }}"
+          $name = "lokmagame-$version-${{ matrix.name }}"
           New-Item -ItemType Directory -Path "dist/$name" | Out-Null
-          Copy-Item target/release/virtualgame.exe, README.md -Destination "dist/$name"
+          Copy-Item target/release/lokmagame.exe, README.md -Destination "dist/$name"
           Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
           Remove-Item -Recurse "dist/$name"
 
@@ -97,10 +97,10 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           version="${GITHUB_REF_NAME#v}"
-          name="virtualgame-${version}-${{ matrix.name }}"
-          app="dist/${name}/VirtualGame.app"
+          name="lokmagame-${version}-${{ matrix.name }}"
+          app="dist/${name}/LokmaGame.app"
           mkdir -p "${app}/Contents/MacOS"
-          cp target/release/virtualgame "${app}/Contents/MacOS/virtualgame"
+          cp target/release/lokmagame "${app}/Contents/MacOS/lokmagame"
           sed "s/__VERSION__/${version}/g" packaging/macos/Info.plist > "${app}/Contents/Info.plist"
           cp README.md "dist/${name}/"
           # Ad-hoc signature ("-"): no identity, no notarization.
@@ -138,5 +138,5 @@ jobs:
         run: |
           gh release create "${GITHUB_REF_NAME}" dist/* \
             --draft --verify-tag --generate-notes \
-            --title "VirtualGame ${GITHUB_REF_NAME}" \
+            --title "Lokma Game ${GITHUB_REF_NAME}" \
             --notes "Unsigned build: Windows SmartScreen and macOS Gatekeeper will warn on first start. See the README, section Installing."

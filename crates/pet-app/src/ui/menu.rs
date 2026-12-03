@@ -121,11 +121,11 @@ fn items(ui: &mut Ui, model: MenuModel) -> Option<Choice> {
     let mut checked = model.autostart == AutostartItem::On;
     let autostart = ui.add_enabled(available, Checkbox::new(&mut checked, "Açılışta başlat"));
     let autostart = if available {
-        autostart.on_hover_text("Bilgisayara giriş yapınca VirtualGame kendiliğinden açılır")
+        autostart.on_hover_text("Bilgisayara giriş yapınca Lokma Game kendiliğinden açılır")
     } else {
         autostart.on_disabled_hover_text(match model.autostart {
             AutostartItem::NeedsInstall => {
-                "Önce VirtualGame'i Applications klasörüne taşıyıp yeniden açın"
+                "Önce Lokma Game'i Applications klasörüne taşıyıp yeniden açın"
             }
             _ => "Bu sistemde açılışta başlatma ayarlanamıyor",
         })

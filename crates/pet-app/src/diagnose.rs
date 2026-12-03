@@ -1,9 +1,9 @@
-//! `virtualgame --diagnose`: the whole pipeline without a window.
+//! `lokmagame --diagnose`: the whole pipeline without a window.
 //!
 //! Loads the state, reads the idle time once, scans every provider once,
 //! feeds the results through the real engine, saves, and returns a JSON
 //! summary. QA and the plan acceptance run it against temporary directories
-//! (`VIRTUALGAME_DATA_DIR`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`).
+//! (`LOKMAGAME_DATA_DIR`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`).
 //!
 //! The summary never contains record contents, only counts, statuses and
 //! paths.

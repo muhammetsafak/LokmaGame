@@ -10,9 +10,9 @@
 //!
 //! - Windows: a value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`,
 //!   plus the "approved" flag Windows keeps next to it (see [`RunKeyStore`]).
-//! - macOS: a launch agent, `~/Library/LaunchAgents/dev.virtualgame.pet.plist`.
+//! - macOS: a launch agent, `~/Library/LaunchAgents/io.github.muhammetsafak.lokmagame.plist`.
 //! - Linux and other Unix: an XDG autostart file,
-//!   `$XDG_CONFIG_HOME/autostart/virtualgame.desktop`.
+//!   `$XDG_CONFIG_HOME/autostart/lokmagame.desktop`.
 //!
 //! The macOS and Linux stores are plain files ([`FileStore`]) and take their
 //! directory as a parameter. The Windows store's logic runs against the
@@ -30,12 +30,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// Name of the Windows `Run` value.
-pub const REGISTRY_VALUE_NAME: &str = "VirtualGame";
+pub const REGISTRY_VALUE_NAME: &str = "LokmaGame";
 /// File name of the XDG autostart entry.
-pub const DESKTOP_ENTRY_FILE: &str = "virtualgame.desktop";
+pub const DESKTOP_ENTRY_FILE: &str = "lokmagame.desktop";
 /// Label (and file stem) of the macOS launch agent. Also the bundle identifier
 /// in `packaging/macos/Info.plist`; keep the two in step.
-pub const LAUNCH_AGENT_LABEL: &str = "dev.virtualgame.pet";
+pub const LAUNCH_AGENT_LABEL: &str = "io.github.muhammetsafak.lokmagame";
 
 #[derive(Debug)]
 pub enum AutostartError {
@@ -224,7 +224,7 @@ pub fn desktop_entry(launch: &Launch) -> String {
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
-         Name=VirtualGame\n\
+         Name=Lokma Game\n\
          Comment=Desktop virtual pet\n\
          Exec={exec}\n\
          Terminal=false\n\
@@ -459,7 +459,7 @@ mod registry {
     }
 
     impl SystemRegistry {
-        /// The `VirtualGame` value under the current user's `Run` and
+        /// The `LokmaGame` value under the current user's `Run` and
         /// `StartupApproved\Run` keys.
         pub fn current_user() -> Self {
             Self {

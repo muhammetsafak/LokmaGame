@@ -396,7 +396,7 @@ impl Engine {
         let flow = match applied {
             Ok(flow) => flow,
             Err(_) => {
-                eprintln!("virtualgame: engine recovered from a panic while applying a message");
+                eprintln!("lokmagame: engine recovered from a panic while applying a message");
                 self.restore(checkpoint);
                 Flow::Continue
             }
@@ -410,7 +410,7 @@ impl Engine {
     pub fn process_tick(&mut self, now_ms: i64) {
         let checkpoint = self.checkpoint();
         if catch_unwind(AssertUnwindSafe(|| self.catch_up(now_ms))).is_err() {
-            eprintln!("virtualgame: engine recovered from a panic while advancing time");
+            eprintln!("lokmagame: engine recovered from a panic while advancing time");
             self.restore(checkpoint);
         }
         self.finish(now_ms);
@@ -450,10 +450,10 @@ impl Engine {
     /// Save (if due) and publish, each guarded on its own.
     fn finish(&mut self, now_ms: i64) {
         if catch_unwind(AssertUnwindSafe(|| self.maybe_save(now_ms))).is_err() {
-            eprintln!("virtualgame: engine recovered from a panic while saving");
+            eprintln!("lokmagame: engine recovered from a panic while saving");
         }
         if catch_unwind(AssertUnwindSafe(|| self.publish(now_ms))).is_err() {
-            eprintln!("virtualgame: engine recovered from a panic while publishing");
+            eprintln!("lokmagame: engine recovered from a panic while publishing");
         }
     }
 
@@ -626,7 +626,7 @@ impl Engine {
                 self.last_saved_at_ms = Some(now_ms);
             }
             Some(message) => {
-                eprintln!("virtualgame: save failed, will retry: {message}");
+                eprintln!("lokmagame: save failed, will retry: {message}");
                 self.last_save_error = Some(message);
             }
         }
@@ -916,7 +916,7 @@ pub fn spawn_engine(
                             }
                         }
                         // The clock itself failed: the message is dropped.
-                        Err(_) => eprintln!("virtualgame: engine dropped a message (clock panic)"),
+                        Err(_) => eprintln!("lokmagame: engine dropped a message (clock panic)"),
                     },
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => stop = true,
@@ -928,7 +928,7 @@ pub fn spawn_engine(
                     next_tick = Instant::now() + tick_interval;
                     match catch_unwind(AssertUnwindSafe(&mut clock)) {
                         Ok(now) => engine.process_tick(now),
-                        Err(_) => eprintln!("virtualgame: engine skipped a tick (clock panic)"),
+                        Err(_) => eprintln!("lokmagame: engine skipped a tick (clock panic)"),
                     }
                 }
             }
