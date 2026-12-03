@@ -13,6 +13,8 @@
 //!   window until Ctrl+C.
 //! - `lokmagame --check-update`: asks the release page once whether a newer
 //!   signed release exists, prints a JSON report and exits. Installs nothing.
+//! - `lokmagame --update`: checks, verifies and installs a newer release over
+//!   this program, prints a JSON report and exits. No window, no restart.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -24,13 +26,14 @@ use std::time::Duration;
 use pet_app::diagnose;
 use pet_app::engine::{OpenError, Runtime, RuntimeConfig};
 use pet_app::paths::DataPaths;
-use pet_app::startup::StartupError;
+use pet_app::settings;
+use pet_app::startup::{StartupError, unix_now_ms};
 use pet_app::ui::{self, UiOptions};
 use pet_app::update;
 use pet_core::Rules;
 use pet_sources::{system_idle_source, system_usage_providers};
 
-const USAGE: &str = "usage: lokmagame [--diagnose | --headless | --check-update]
+const USAGE: &str = "usage: lokmagame [--diagnose | --headless | --check-update | --update]
        lokmagame [--start-hidden] [--exit-after <seconds>] [--screenshot <file.ppm> [--with-menu]]";
 
 /// Output for the terminal modes.
@@ -90,6 +93,7 @@ enum Mode {
     Headless,
     Diagnose,
     CheckUpdate,
+    Update,
 }
 
 fn main() -> ExitCode {
@@ -99,6 +103,10 @@ fn main() -> ExitCode {
         Ok(Mode::CheckUpdate) => {
             console::attach();
             run_check_update()
+        }
+        Ok(Mode::Update) => {
+            console::attach();
+            run_update()
         }
         Ok(Mode::Headless) => {
             console::attach();
@@ -121,6 +129,7 @@ fn parse_args(args: &[String]) -> Result<Mode, String> {
         [flag] if flag == "--diagnose" => return Ok(Mode::Diagnose),
         [flag] if flag == "--headless" => return Ok(Mode::Headless),
         [flag] if flag == "--check-update" => return Ok(Mode::CheckUpdate),
+        [flag] if flag == "--update" => return Ok(Mode::Update),
         _ => {}
     }
     let mut options = UiOptions::default();
@@ -212,6 +221,26 @@ fn run_check_update() -> ExitCode {
     }
 }
 
+/// `--update`: checks, verifies and installs a newer release over this
+/// program, a JSON report on stdout. Exits non-zero when it failed; "already
+/// up to date" is a success. No window, no restart, no instance lock: a running
+/// copy keeps going on its old code until it is restarted.
+fn run_update() -> ExitCode {
+    let (report, ok) = update::run_update();
+    match serde_json::to_string_pretty(&report) {
+        Ok(text) => println!("{text}"),
+        Err(err) => {
+            eprintln!("lokmagame: cannot print the report: {err}");
+            return ExitCode::FAILURE;
+        }
+    }
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 /// Starts the game (state files, engine thread, sensors).
 fn start_runtime(rules: &Rules) -> Result<Runtime, ExitCode> {
     let paths = resolve_paths()?;
@@ -228,10 +257,16 @@ fn start_runtime(rules: &Rules) -> Result<Runtime, ExitCode> {
 
 fn run_window(options: UiOptions) -> ExitCode {
     let rules = Rules::default();
-    let runtime = match start_runtime(&rules) {
+    let mut runtime = match start_runtime(&rules) {
         Ok(runtime) => runtime,
         Err(code) => return code,
     };
+    // Local housekeeping after an earlier update; the lock is held by now.
+    update::cleanup_after_update();
+    // `--screenshot` never touches the network (ADR-015).
+    if options.screenshot.is_none() {
+        attach_updater(&mut runtime);
+    }
     match ui::run(runtime, rules, options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -239,6 +274,20 @@ fn run_window(options: UiOptions) -> ExitCode {
             eprintln!("lokmagame: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Starts the update worker of the window mode. It is always attached (when
+/// this installation can update at all) so that the menu can switch checks on
+/// later; with the setting off, or unknown, it makes no request at all.
+fn attach_updater(runtime: &mut Runtime) {
+    let setting = match resolve_paths() {
+        Ok(paths) => settings::read_update_check_setting(&paths, unix_now_ms()),
+        Err(_) => return,
+    };
+    match update::spawn_system_worker(setting.allows_checks()) {
+        Ok(handle) => runtime.attach_updater(handle),
+        Err(err) => eprintln!("lokmagame: updates are unavailable: {}", err.message),
     }
 }
 

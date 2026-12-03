@@ -37,6 +37,13 @@ serde_json = "1"
 base64 = "0.22"
 ring = "0.17"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# Installing an update: the release archives are `.zip` (Windows, macOS) and
+# `.tar.gz` (Linux). Only the readers are needed, and only deflate; `flate2`
+# (pure-Rust backend) is already in the tree through the UI stack. `tar`
+# without its default `xattr` feature: archives are read, never unpacked by it.
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]
 tempfile = "3"

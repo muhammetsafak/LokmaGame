@@ -45,6 +45,7 @@ use crate::startup::{self, Startup, StartupError};
 use crate::store::{
     CursorsFile, CursorsStore, LoadSource, PetFile, PetStore, StoreError, WindowPosition,
 };
+use crate::update::UpdateHandle;
 
 /// Longest allowed gap between two saves of dirty state.
 pub const MAX_SAVE_DEBOUNCE: Duration = Duration::from_secs(60);
@@ -958,10 +959,12 @@ pub struct RuntimeConfig {
     pub sensors: SensorConfig,
 }
 
-/// A running engine with its sensor thread. Dropping it stops the sensors
-/// first and then the engine (which saves).
+/// A running engine with its sensor thread. Dropping it stops the updater (if
+/// any) and the sensors first and then the engine (which saves); the instance
+/// lock is released last. [`Runtime::shutdown`] is the same, spelled out.
 pub struct Runtime {
-    // Field order is drop order: sensors, then engine, then the lock.
+    // Field order is drop order: updater, sensors, then engine, then the lock.
+    updater: Option<UpdateHandle>,
     sensors: SensorHandle,
     engine: EngineHandle,
     _lock: InstanceLock,
@@ -992,6 +995,7 @@ impl Runtime {
         let handle = spawn_engine(engine, config.engine.tick_interval, startup::unix_now_ms);
         let sensors = worker.spawn(handle.sink(), config.sensors);
         Ok(Self {
+            updater: None,
             sensors,
             engine: handle,
             _lock: lock,
@@ -1012,11 +1016,27 @@ impl Runtime {
         &self.startup
     }
 
-    /// Stops the sensors, then saves and stops the engine.
+    /// Hands the update worker to the runtime (window mode only), so it
+    /// stops before the sensors and the engine when the runtime goes.
+    pub fn attach_updater(&mut self, updater: UpdateHandle) {
+        self.updater = Some(updater);
+    }
+
+    /// The update worker, when the window mode started one.
+    pub fn updater(&self) -> Option<&UpdateHandle> {
+        self.updater.as_ref()
+    }
+
+    /// Stops the updater and the sensors, then saves and stops the engine. The
+    /// instance lock is released when this returns.
     pub fn shutdown(self) {
         let Self {
-            sensors, engine, ..
+            updater,
+            sensors,
+            engine,
+            ..
         } = self;
+        drop(updater);
         drop(sensors);
         let _ = engine.shutdown();
     }
