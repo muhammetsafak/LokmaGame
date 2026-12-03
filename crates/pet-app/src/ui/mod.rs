@@ -20,7 +20,7 @@ mod tray;
 mod window;
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -33,10 +33,14 @@ use pet_core::Rules;
 
 use crate::autostart::{Autostart, AutostartError};
 use crate::engine::{ActionRecord, Command, Runtime, Snapshot, StorageStatus};
-use crate::store::LoadSource;
+use crate::paths::DataPaths;
+use crate::settings::{SettingsFile, SettingsStore};
+use crate::startup::unix_now_ms;
+use crate::store::{LoadSource, StoreError};
+use crate::update::{UpdateHandle, UpdateState, hand_over};
 use character::{Expression, Look, REACTION_SECONDS, Reaction};
 use hud::{ToastKind, Warning, is_game_locked};
-use menu::{AutostartItem, Choice, MenuModel, Request};
+use menu::{AutostartItem, Choice, MenuModel, Request, UpdateCheckItem, update_entry};
 use tray::{Tray, TrayCommand};
 use window::PositionTracker;
 
@@ -53,6 +57,13 @@ const ACTIVE_AFTER_INPUT: Duration = Duration::from_millis(1500);
 const TOAST_SECONDS: f32 = 3.5;
 /// A start-up notice (recovered save file) stays longer.
 const NOTICE_SECONDS: f32 = 8.0;
+/// An installed update waits this long before the app restarts, so that the
+/// toast announcing it can be read.
+const RESTART_DELAY: Duration = Duration::from_millis(1500);
+/// The updater picks up an installation request within moments. If its state
+/// is still what it was when the user asked this long afterwards, the attempt
+/// came and went unseen (it failed between two frames) or was ignored.
+const ATTEMPT_GRACE: Duration = Duration::from_secs(2);
 
 /// Top part of the window: the pet and its toast.
 const STAGE_HEIGHT: f32 = 176.0;
@@ -178,6 +189,27 @@ struct PetApp {
     /// [`AutostartError::Translocated`]).
     autostart_needs_install: bool,
 
+    /// `settings.json`, where the update-check choice is kept; `None` when the
+    /// data directory cannot be resolved (the choice then cannot be saved).
+    settings_path: Option<PathBuf>,
+    /// The update-check choice as the menu shows it.
+    update_check_on: bool,
+    /// The updater's state as of the last frame, to notice what changed.
+    update_state: UpdateState,
+    /// The version the updater last offered; what a retry names.
+    offered_version: Option<String>,
+    /// An installation the user asked for that has not ended yet. The UI keeps
+    /// this itself: the updater's states between two frames are never seen,
+    /// and a quick failure (an unwritable folder, no network) can come and go
+    /// in between.
+    install_attempt: Option<InstallAttempt>,
+    /// Set when an installation failed in a way worth another try.
+    retry_version: Option<String>,
+    /// An update was installed: restart into it at this moment.
+    restart_at: Option<Instant>,
+    /// The window is closing to restart into the installed update.
+    relaunch_on_exit: bool,
+
     shot_requested: bool,
     shot_done: Arc<AtomicBool>,
 }
@@ -218,6 +250,18 @@ impl PetApp {
             }
         };
 
+        // Wakes the app when the updater's state changes, also while the window
+        // is hidden. A run without an updater (a screenshot) has no hook to set.
+        if let Some(updater) = runtime.updater() {
+            let ctx = cc.egui_ctx.clone();
+            updater.set_repaint_hook(move || ctx.request_repaint());
+        }
+        let update_state = runtime
+            .updater()
+            .map_or(UpdateState::Disabled, UpdateHandle::state);
+        let update_check_on = runtime.updater().is_some() && update_state != UpdateState::Disabled;
+        let settings_path = DataPaths::resolve().ok().map(|paths| paths.settings_file());
+
         let mut app = Self {
             runtime: Some(runtime),
             rules,
@@ -238,6 +282,14 @@ impl PetApp {
             autostart,
             autostart_enabled: None,
             autostart_needs_install,
+            settings_path,
+            update_check_on,
+            update_state,
+            offered_version: None,
+            install_attempt: None,
+            retry_version: None,
+            restart_at: None,
+            relaunch_on_exit: false,
             shot_requested: false,
             shot_done: Arc::new(AtomicBool::new(false)),
         };
@@ -334,6 +386,155 @@ impl PetApp {
         }
     }
 
+    // -- updates ---------------------------------------------------------------
+
+    fn updater(&self) -> Option<&UpdateHandle> {
+        self.runtime.as_ref().and_then(Runtime::updater)
+    }
+
+    fn update_check_item(&self) -> UpdateCheckItem {
+        match (self.updater().is_some(), self.update_check_on) {
+            (false, _) => UpdateCheckItem::Unavailable,
+            (true, true) => UpdateCheckItem::On,
+            (true, false) => UpdateCheckItem::Off,
+        }
+    }
+
+    /// Applies the state the update-check box now shows. The choice is written
+    /// to `settings.json` first; checks are only switched on once that worked,
+    /// so a choice that would not survive a restart is never half-applied.
+    /// Switching them off always takes effect now: that is the safe direction,
+    /// and a failed write is reported.
+    fn set_update_check(&mut self, enabled: bool, now: Instant) {
+        if self.updater().is_none() {
+            return;
+        }
+        let saved = match &self.settings_path {
+            Some(path) => save_update_check(path, enabled),
+            None => Err(SettingsSaveError::Failed),
+        };
+        let (text, kind) = match (saved, enabled) {
+            (Ok(()), true) => ("Güncellemeler otomatik denetlenecek", ToastKind::Info),
+            (Ok(()), false) => ("Otomatik güncelleme denetimi kapatıldı", ToastKind::Info),
+            (Err(SettingsSaveError::Newer), true) => (
+                "Ayar dosyası daha yeni bir sürümden, değiştirilemedi",
+                ToastKind::Bad,
+            ),
+            (Err(SettingsSaveError::Failed), true) => {
+                ("Ayar kaydedilemedi, denetim açılmadı", ToastKind::Bad)
+            }
+            (Err(_), false) => (
+                "Denetim bu oturum için kapatıldı, ama ayar kaydedilemedi",
+                ToastKind::Bad,
+            ),
+        };
+        if saved.is_ok() || !enabled {
+            self.update_check_on = enabled;
+            if let Some(updater) = self.updater() {
+                updater.set_enabled(enabled);
+            }
+        }
+        self.set_toast(text.to_owned(), kind, now);
+    }
+
+    /// The user picked the update entry (menu or tray): download and install.
+    /// Nothing is installed without this. The attempt is noted here, so that
+    /// its end is reported whatever the updater's states look like from the
+    /// UI's frames.
+    fn start_update(&mut self, now: Instant) {
+        if self.install_attempt.is_some() {
+            return;
+        }
+        let Some(updater) = self.updater() else {
+            return;
+        };
+        updater.install();
+        self.install_attempt = Some(InstallAttempt::new(self.update_state.clone(), now));
+        self.retry_version = None;
+        self.sync_tray_update();
+    }
+
+    /// Puts the update entry in the tray menu, or takes it out.
+    fn sync_tray_update(&mut self) {
+        let entry = update_entry(&self.update_state, self.retry_version.as_deref());
+        if let Some(tray) = self.tray.as_mut() {
+            tray.show_update(entry.as_ref());
+        }
+    }
+
+    /// Follows the updater: refreshes the tray entry, tells the user about
+    /// the download, a failed installation and the restart.
+    fn follow_updater(&mut self, ctx: &egui::Context, now: Instant) {
+        let Some(state) = self.updater().map(UpdateHandle::state) else {
+            return;
+        };
+        if state != self.update_state {
+            self.update_state = state.clone();
+            // A retry offer belongs to the failure it came with.
+            self.retry_version = None;
+            if let UpdateState::Available { version } = &state {
+                self.offered_version = Some(version.clone());
+            }
+            self.sync_tray_update();
+            match &state {
+                UpdateState::Downloading => {
+                    self.set_toast("Güncelleme indiriliyor…".to_owned(), ToastKind::Info, now);
+                }
+                UpdateState::ReadyToRestart => {
+                    self.set_toast(
+                        "Güncelleme kuruldu, yeniden başlatılıyor…".to_owned(),
+                        ToastKind::Good,
+                        now,
+                    );
+                    self.restart_at = Some(now + RESTART_DELAY);
+                }
+                _ => {}
+            }
+            self.active_until = self.active_until.max(now + ACTIVE_AFTER_INPUT);
+        }
+
+        let Some(attempt) = self.install_attempt.as_mut() else {
+            return;
+        };
+        match attempt.judge(&state, now) {
+            AttemptStatus::Pending => {}
+            AttemptStatus::Restarting | AttemptStatus::Dropped => self.install_attempt = None,
+            AttemptStatus::Failed(text) => {
+                self.install_attempt = None;
+                self.set_toast(text, ToastKind::Bad, now);
+                if let UpdateState::Failed { reason } = &state
+                    && is_retryable(reason.code)
+                {
+                    self.retry_version = self.offered_version.clone();
+                }
+                self.sync_tray_update();
+                // A failure the user started from the tray must be seen.
+                if !self.visible {
+                    self.set_visible(ctx, true);
+                }
+                self.active_until = self.active_until.max(now + ACTIVE_AFTER_INPUT);
+            }
+        }
+    }
+
+    /// Closes the window once an installed update has had its moment on
+    /// screen; `on_exit` then starts the new version.
+    fn restart_if_due(&mut self, ctx: &egui::Context, now: Instant) {
+        if self.restart_at.is_some_and(|at| now >= at) {
+            self.restart_at = None;
+            self.relaunch_on_exit = true;
+            self.quit(ctx);
+        }
+    }
+
+    /// Quit chosen by the user: no restart into an update, even one that has
+    /// just been installed (it is used at the next start).
+    fn quit_for_good(&mut self, ctx: &egui::Context) {
+        self.restart_at = None;
+        self.relaunch_on_exit = false;
+        self.quit(ctx);
+    }
+
     // -- per-frame bookkeeping ----------------------------------------------
 
     /// Reads the engine's newest snapshot and reacts to what changed.
@@ -421,7 +622,8 @@ impl PetApp {
         for command in commands {
             match command {
                 TrayCommand::Toggle => self.set_visible(ctx, !self.visible),
-                TrayCommand::Quit => self.quit(ctx),
+                TrayCommand::Update => self.start_update(Instant::now()),
+                TrayCommand::Quit => self.quit_for_good(ctx),
             }
         }
     }
@@ -492,6 +694,14 @@ impl PetApp {
             want(if animating { ACTIVE_FRAME } else { CALM_FRAME });
         }
         // Hidden: no frames of our own; the tray (or a timer) wakes the app.
+        if let Some(at) = self.restart_at {
+            want(at.saturating_duration_since(now));
+        }
+        if let Some(attempt) = &self.install_attempt
+            && !attempt.saw_progress
+        {
+            want(attempt.grace_left(now));
+        }
         if let Some(limit) = self.options.exit_after {
             want(limit.saturating_sub(now.duration_since(self.started)));
         }
@@ -508,6 +718,8 @@ impl eframe::App for PetApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let now = Instant::now();
         self.drain_tray(ctx);
+        self.follow_updater(ctx, now);
+        self.restart_if_due(ctx, now);
         self.refresh_snapshot(now);
         self.expire_animations(now);
         self.track_input(ctx, now);
@@ -593,10 +805,13 @@ impl eframe::App for PetApp {
                 play_cost: self.rules.play.cost_points,
                 rest_cost: self.rules.rest.cost_points,
                 autostart: self.autostart_item(),
+                update_check: self.update_check_item(),
+                update: self.update_state.clone(),
+                retry_version: self.retry_version.clone(),
                 can_hide: self.can_hide(),
                 game_locked: locked,
             };
-            if let Some(choice) = menu::show(&response, self.menu_anchor, request, model) {
+            if let Some(choice) = menu::show(&response, self.menu_anchor, request, &model) {
                 self.apply_choice(&ctx, choice);
             }
         });
@@ -608,8 +823,23 @@ impl eframe::App for PetApp {
         if let Some(position) = self.position.flush() {
             self.send(Command::SetWindowPosition(position));
         }
+        // The plan comes out of the updater, which lives inside the runtime, so
+        // it is taken first. The runtime is then shut down (saving) and its
+        // instance lock released before the new version starts.
+        let plan = if self.relaunch_on_exit {
+            self.updater().and_then(UpdateHandle::relaunch_plan)
+        } else {
+            None
+        };
         if let Some(runtime) = self.runtime.take() {
-            runtime.shutdown();
+            match plan {
+                Some(plan) => {
+                    if let Err(err) = hand_over(runtime, &plan) {
+                        eprintln!("lokmagame: the updated version could not be started: {err}");
+                    }
+                }
+                None => runtime.shutdown(),
+            }
         }
     }
 }
@@ -627,12 +857,14 @@ impl PetApp {
                 }
             }
             Choice::SetAutostart(enabled) => self.set_autostart(enabled, Instant::now()),
+            Choice::SetUpdateCheck(enabled) => self.set_update_check(enabled, Instant::now()),
+            Choice::InstallUpdate => self.start_update(Instant::now()),
             Choice::Hide => {
                 if self.can_hide() {
                     self.set_visible(ctx, false);
                 }
             }
-            Choice::Quit => self.quit(ctx),
+            Choice::Quit => self.quit_for_good(ctx),
         }
         self.active_until = Instant::now() + ACTIVE_AFTER_INPUT;
     }
@@ -678,8 +910,146 @@ fn care_command(choice: Choice, game_locked: bool) -> Option<Command> {
         Choice::Feed => Some(Command::Feed),
         Choice::Play => Some(Command::Play),
         Choice::Rest => Some(Command::Rest),
-        Choice::SetAutostart(_) | Choice::Hide | Choice::Quit => None,
+        Choice::SetAutostart(_)
+        | Choice::SetUpdateCheck(_)
+        | Choice::InstallUpdate
+        | Choice::Hide
+        | Choice::Quit => None,
     }
+}
+
+/// Why the update-check choice could not be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsSaveError {
+    /// `settings.json` was written by a newer version and is left alone.
+    Newer,
+    Failed,
+}
+
+/// Writes the update-check choice to `settings.json`, keeping every other
+/// setting as it is.
+fn save_update_check(path: &Path, enabled: bool) -> Result<(), SettingsSaveError> {
+    let mut store = SettingsStore::new(path);
+    let loaded = store
+        .load(unix_now_ms(), SettingsFile::default)
+        .map_err(|err| {
+            eprintln!("lokmagame: cannot read the settings: {err}");
+            SettingsSaveError::Failed
+        })?;
+    let mut settings = loaded.document;
+    settings.update_check_enabled = enabled;
+    store.save(&settings).map_err(|err| match err {
+        StoreError::ReadOnly => SettingsSaveError::Newer,
+        other => {
+            eprintln!("lokmagame: cannot save the settings: {other}");
+            SettingsSaveError::Failed
+        }
+    })
+}
+
+/// An installation the user asked for, followed until it ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InstallAttempt {
+    /// The updater's state when the user asked.
+    from: UpdateState,
+    requested: Instant,
+    /// The updater was seen downloading: the request was taken up.
+    saw_progress: bool,
+}
+
+/// Where an installation attempt stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AttemptStatus {
+    Pending,
+    /// Installed: the restart takes over.
+    Restarting,
+    /// Ended without anything to say (checks were switched off meanwhile).
+    Dropped,
+    /// Did not end in a restart; the text says why.
+    Failed(String),
+}
+
+impl InstallAttempt {
+    fn new(from: UpdateState, requested: Instant) -> Self {
+        Self {
+            from,
+            requested,
+            saw_progress: false,
+        }
+    }
+
+    /// How long until an attempt that shows no progress counts as failed.
+    fn grace_left(&self, now: Instant) -> Duration {
+        (self.requested + ATTEMPT_GRACE).saturating_duration_since(now)
+    }
+
+    /// Judges the attempt from the updater's state now. The updater's own
+    /// failure states come and go between two frames, so this never relies on
+    /// having seen the download: any state other than the one the user asked
+    /// from, and other than a restart, means the installation did not work.
+    fn judge(&mut self, state: &UpdateState, now: Instant) -> AttemptStatus {
+        match state {
+            UpdateState::ReadyToRestart => return AttemptStatus::Restarting,
+            UpdateState::Downloading => {
+                self.saw_progress = true;
+                return AttemptStatus::Pending;
+            }
+            UpdateState::Disabled => return AttemptStatus::Dropped,
+            _ => {}
+        }
+        if *state == self.from && !self.saw_progress {
+            // Nothing has happened yet, or the whole attempt failed back into
+            // the same state; the grace period tells the two apart.
+            return if now.saturating_duration_since(self.requested) >= ATTEMPT_GRACE {
+                AttemptStatus::Failed(install_failure_text(state))
+            } else {
+                AttemptStatus::Pending
+            };
+        }
+        AttemptStatus::Failed(install_failure_text(state))
+    }
+}
+
+/// Whether the updater still holds the release after an installation failed
+/// with `code`, so that asking again does something. An allow list on purpose:
+/// after a failed download the updater forgets the release and checks again,
+/// so a download failure (and any failure of the check itself) leaves nothing
+/// to install, and a "try again" entry for it would do nothing.
+fn is_retryable(code: &str) -> bool {
+    matches!(
+        code,
+        "hash_mismatch"
+            | "verify_failed"
+            | "archive_invalid"
+            | "unsafe_archive_entry"
+            | "unexpected_archive_entry"
+            | "archive_incomplete"
+            | "archive_too_large"
+            | "install_failed"
+    )
+}
+
+/// What to tell the user when an installation ended without a restart. `state` is
+/// what the updater shows afterwards: a failure with its reason, or (the
+/// updater having moved on) anything else. A single failed signature or hash
+/// is not called tampering: it may as well be a bad download.
+fn install_failure_text(state: &UpdateState) -> String {
+    let text = match state {
+        UpdateState::Failed { reason } if reason.is_not_writable() => {
+            "Güncelleme kurulamadı: uygulama klasörüne yazılamıyor, yeni sürümü elle kurun"
+        }
+        UpdateState::Failed { reason } => match reason.code {
+            "download_failed" | "download_too_large" => {
+                "Güncelleme indirilemedi, bağlantınızı kontrol edin"
+            }
+            "hash_mismatch" | "verify_failed" => {
+                "Güncelleme doğrulanamadığı için kurulmadı, menüden tekrar deneyebilirsiniz"
+            }
+            _ => "Güncelleme kurulamadı, daha sonra tekrar deneyin",
+        },
+        _ => "Güncelleme kurulamadı, daha sonra tekrar deneyin",
+    };
+    text.to_owned()
 }
 
 /// The expression to draw. While the game is locked the engine's pet is a
@@ -793,7 +1163,13 @@ mod tests {
     #[test]
     fn choices_that_are_not_care_never_become_commands() {
         for locked in [false, true] {
-            for choice in [Choice::SetAutostart(true), Choice::Hide, Choice::Quit] {
+            for choice in [
+                Choice::SetAutostart(true),
+                Choice::SetUpdateCheck(true),
+                Choice::InstallUpdate,
+                Choice::Hide,
+                Choice::Quit,
+            ] {
                 assert_eq!(care_command(choice, locked), None, "{choice:?}");
             }
         }
@@ -835,6 +1211,157 @@ mod tests {
             LoadSource::Primary,
         ));
         assert!(notice.is_none());
+    }
+
+    #[test]
+    fn the_update_check_choice_is_written_to_settings_json() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("settings.json");
+        save_update_check(&path, false).expect("save off");
+        let mut store = SettingsStore::new(&path);
+        let loaded = store.load(0, SettingsFile::default).expect("load");
+        assert!(!loaded.document.update_check_enabled);
+        save_update_check(&path, true).expect("save on");
+        let loaded = store.load(0, SettingsFile::default).expect("load");
+        assert!(loaded.document.update_check_enabled);
+    }
+
+    #[test]
+    fn a_settings_file_from_a_newer_version_is_never_overwritten() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("settings.json");
+        let newer = r#"{"schema_version": 99, "update_check_enabled": false}"#;
+        std::fs::write(&path, newer).expect("write");
+        assert_eq!(
+            save_update_check(&path, true),
+            Err(SettingsSaveError::Newer)
+        );
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), newer);
+    }
+
+    #[test]
+    fn install_failures_are_explained_without_claiming_tampering() {
+        assert!(install_failure_text(&failed("not_writable")).contains("elle kurun"));
+        assert!(install_failure_text(&failed("download_failed")).contains("indirilemedi"));
+        for code in ["hash_mismatch", "verify_failed", "signature_invalid"] {
+            let text = install_failure_text(&failed(code));
+            assert!(!text.to_lowercase().contains("bozuk"), "{code}: {text}");
+            assert!(!text.to_lowercase().contains("sahte"), "{code}: {text}");
+        }
+        // The updater may have moved on to a new check already.
+        assert!(install_failure_text(&UpdateState::Checking).contains("kurulamadı"));
+    }
+
+    fn failed(code: &'static str) -> UpdateState {
+        UpdateState::Failed {
+            reason: crate::update::UpdateFailure::new(code, "details"),
+        }
+    }
+
+    fn available() -> UpdateState {
+        UpdateState::Available {
+            version: "1.2.3".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_failure_between_two_frames_is_still_reported() {
+        // Asked from `Available`; the UI's next look finds `Failed` without
+        // ever having seen `Downloading`.
+        let t0 = Instant::now();
+        let mut attempt = InstallAttempt::new(available(), t0);
+        match attempt.judge(&failed("not_writable"), t0) {
+            AttemptStatus::Failed(text) => assert!(text.contains("elle kurun"), "{text}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_failure_that_is_over_by_the_next_check_is_reported_too() {
+        let t0 = Instant::now();
+        for state in [UpdateState::Checking, UpdateState::UpToDate] {
+            let mut attempt = InstallAttempt::new(available(), t0);
+            assert!(
+                matches!(attempt.judge(&state, t0), AttemptStatus::Failed(_)),
+                "{state:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failure_back_into_the_same_state_is_reported_after_the_grace_period() {
+        let t0 = Instant::now();
+        let mut attempt = InstallAttempt::new(available(), t0);
+        assert_eq!(attempt.judge(&available(), t0), AttemptStatus::Pending);
+        assert!(attempt.grace_left(t0) > Duration::ZERO);
+        let later = t0 + ATTEMPT_GRACE;
+        assert!(matches!(
+            attempt.judge(&available(), later),
+            AttemptStatus::Failed(_)
+        ));
+    }
+
+    #[test]
+    fn an_old_failure_is_not_reported_as_the_result_of_a_new_request() {
+        // A retry asked from `Failed`: the same `Failed` is still showing
+        // until the updater takes the request up.
+        let t0 = Instant::now();
+        let mut attempt = InstallAttempt::new(failed("hash_mismatch"), t0);
+        assert_eq!(
+            attempt.judge(&failed("hash_mismatch"), t0),
+            AttemptStatus::Pending
+        );
+        assert_eq!(
+            attempt.judge(&UpdateState::Downloading, t0),
+            AttemptStatus::Pending
+        );
+        // Back to the same state after a download that was seen: a failure.
+        assert!(matches!(
+            attempt.judge(&failed("hash_mismatch"), t0),
+            AttemptStatus::Failed(_)
+        ));
+    }
+
+    #[test]
+    fn a_restart_or_switching_checks_off_ends_the_attempt_quietly() {
+        let t0 = Instant::now();
+        let mut attempt = InstallAttempt::new(available(), t0);
+        assert_eq!(
+            attempt.judge(&UpdateState::ReadyToRestart, t0),
+            AttemptStatus::Restarting
+        );
+        assert_eq!(
+            attempt.judge(&UpdateState::Disabled, t0),
+            AttemptStatus::Dropped
+        );
+    }
+
+    #[test]
+    fn only_failures_after_which_the_updater_keeps_the_release_are_retryable() {
+        for code in [
+            "hash_mismatch",
+            "verify_failed",
+            "archive_invalid",
+            "archive_incomplete",
+            "install_failed",
+        ] {
+            assert!(is_retryable(code), "{code}");
+        }
+        // The updater forgets the release after a failed download and the
+        // check's own failures leave none: another try would do nothing.
+        for code in [
+            "download_failed",
+            "download_too_large",
+            "signature_invalid",
+            "manifest_invalid",
+            "no_archive_for_platform",
+            "bad_current_version",
+            "not_writable",
+            "unsupported_install_location",
+            "restore_failed",
+        ] {
+            assert!(!is_retryable(code), "{code}");
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! The tray icon: left click toggles the window, right click opens a menu
-//! with "Göster / Gizle" and "Çık".
+//! with "Göster / Gizle" and "Çık", plus an "update" entry on top while an
+//! update waits (the window may be hidden, and a hidden window draws nothing).
 //!
 //! Tray events arrive on the thread that pumps the tray's messages. They are
 //! forwarded over a channel and the app is woken with `request_repaint`, which
@@ -16,18 +17,32 @@ use eframe::egui;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
+use super::menu::UpdateEntry;
+
 /// What the user asked of the tray.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayCommand {
     /// Show the window if hidden, hide it if shown.
     Toggle,
+    /// Install the update the entry offered.
+    Update,
     Quit,
+}
+
+/// The "update" entry and where it sits in the menu: first, then a separator.
+struct UpdateSlot {
+    menu: Menu,
+    item: MenuItem,
+    separator: PredefinedMenuItem,
+    /// What the menu shows now; `None` while the entry is not in the menu.
+    shown: Option<UpdateEntry>,
 }
 
 pub struct Tray {
     /// Dropping the icon removes it from the tray, so it is kept alive.
     _icon: TrayIcon,
     commands: Receiver<TrayCommand>,
+    update: UpdateSlot,
 }
 
 impl Tray {
@@ -36,6 +51,8 @@ impl Tray {
     pub fn new(ctx: &egui::Context) -> Result<Self, String> {
         let toggle = MenuItem::new("Göster / Gizle", true, None);
         let quit = MenuItem::new("Çık", true, None);
+        // Created disabled and not in the menu: see `show_update`.
+        let update = MenuItem::new("Güncelle", false, None);
         let menu = Menu::new();
         menu.append_items(&[&toggle, &PredefinedMenuItem::separator(), &quit])
             .map_err(|err| err.to_string())?;
@@ -47,9 +64,12 @@ impl Tray {
             let ctx = ctx.clone();
             let toggle_id: MenuId = toggle.id().clone();
             let quit_id: MenuId = quit.id().clone();
+            let update_id: MenuId = update.id().clone();
             MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
                 let command = if event.id == toggle_id {
                     TrayCommand::Toggle
+                } else if event.id == update_id {
+                    TrayCommand::Update
                 } else if event.id == quit_id {
                     TrayCommand::Quit
                 } else {
@@ -75,7 +95,7 @@ impl Tray {
         }
 
         let icon = TrayIconBuilder::new()
-            .with_menu(Box::new(menu))
+            .with_menu(Box::new(menu.clone()))
             // The menu belongs to the right button; the left one toggles.
             .with_menu_on_left_click(false)
             .with_tooltip("Lokma Game (sol tık: göster / gizle)")
@@ -85,7 +105,44 @@ impl Tray {
         Ok(Self {
             _icon: icon,
             commands,
+            update: UpdateSlot {
+                menu,
+                item: update,
+                separator: PredefinedMenuItem::separator(),
+                shown: None,
+            },
         })
+    }
+
+    /// Shows, relabels or removes the update entry. Cheap when nothing
+    /// changed. A failure only means the entry is not up to date: it is
+    /// logged, never fatal.
+    pub fn show_update(&mut self, entry: Option<&UpdateEntry>) {
+        let slot = &mut self.update;
+        if slot.shown.as_ref() == entry {
+            return;
+        }
+        let result = match entry {
+            Some(entry) => {
+                slot.item.set_text(&entry.label);
+                slot.item.set_enabled(entry.clickable);
+                if slot.shown.is_some() {
+                    Ok(())
+                } else {
+                    slot.menu
+                        .insert(&slot.item, 0)
+                        .and_then(|()| slot.menu.insert(&slot.separator, 1))
+                }
+            }
+            None => slot
+                .menu
+                .remove(&slot.item)
+                .and_then(|()| slot.menu.remove(&slot.separator)),
+        };
+        match result {
+            Ok(()) => slot.shown = entry.cloned(),
+            Err(err) => eprintln!("lokmagame: cannot update the tray menu: {err}"),
+        }
     }
 
     /// Everything the user asked since the last call.
