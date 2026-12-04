@@ -21,6 +21,7 @@ The pet is drawn in code, the menus are in Turkish.
 
 - [Installing](#installing)
 - [Using it](#using-it)
+- [The streak](#the-streak)
 - [Start at login](#start-at-login)
 - [Updating](#updating)
 - [Privacy: what is read and what is not](#privacy-what-is-read-and-what-is-not)
@@ -115,6 +116,54 @@ the tray icon and for window behaviour on Wayland.
 
 Points come from two sources: your computer being in use (the time you are not
 idle) and the tokens your AI tools use (see below).
+
+## The streak
+
+Using the computer without a long break builds a **streak** (*Seri*, a row on the
+pet's card). The longer it runs, the more every point you earn is worth. Computer use means
+input within the last minute (the same one-minute idle limit as for points).
+
+| Streak | Points earned |
+|---|---|
+| under 15 minutes | normal |
+| 15 minutes | ×1.25 |
+| 30 minutes | ×1.5 |
+| 60 minutes | ×2 (the cap) |
+
+The multiplier applies to both kinds of points, token points and computer-use
+points. The extra part is added as whole points; a fraction is carried over to
+the next gain. The card shows the current multiplier.
+
+- **Breaking.** With the session open and unlocked, 5 minutes without any input
+  reset the streak to 0. A scan that finds new AI tokens counts as activity: it
+  restarts the 5-minute count, but it does not make the streak longer (only
+  input does). So a long AI run with no keyboard or mouse keeps the streak
+  alive without growing it.
+- **Warning.** One minute before it would break (at the 4th minute without
+  input, and only while a streak is running) the pet hops and says *Seri
+  bozulmak üzere!*, and the tray icon turns worried, so you notice even with
+  the window hidden. After 5 minutes without input, whether or not a streak
+  was running, the pet sways and asks *Neredesin?* until you are back (the
+  tray icon stays worried); if a streak was lost, a *Seri bozuldu* message
+  appears on your return. The message appears only when the
+  break happened while the game was running, not at start. There is no system
+  notification and no sound; the nudges live in the window and the tray icon
+  only.
+- **Freezing.** While the game is closed, the computer sleeps or the screen is
+  locked, the streak neither grows nor breaks. **Screen-lock detection works on
+  Windows only.** On macOS and Linux a locked screen looks like input-free time,
+  so the streak can break after 5 minutes there. A streak saved while you were
+  already away for 5 minutes or more is loaded as 0.
+- **No measurement, no streak.** Where idle time cannot be measured (for
+  example Wayland without `ext-idle-notify-v1`, see
+  [Linux and Wayland](#linux-and-wayland)) the streak stays at 0.
+- **Wayland timing.** On Wayland the idle time is only known from the first
+  minute on, so the warning and the break come about a minute later than the
+  times above (the break after roughly 6 minutes without input).
+
+`lokmagame --diagnose` shows the streak under `pet.streak`: `ms`,
+`bonus_percent`, `away_ms` and `phase` (`steady`, `counting`, `at_risk` or
+`away`).
 
 ## Start at login
 
