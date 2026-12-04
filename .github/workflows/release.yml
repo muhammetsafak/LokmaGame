@@ -22,7 +22,7 @@ jobs:
     name: Tag matches the crate version
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Compare
         run: |
           version="${GITHUB_REF_NAME#v}"
@@ -58,7 +58,7 @@ jobs:
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # No build cache here: what gets shipped is built from a cold target
       # directory, so nothing a CI run left behind can end up in a release.
@@ -125,7 +125,7 @@ jobs:
       contents: write
     steps:
       # Only for packaging/update-allowed-signers, the public half of the key.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: packaging
           persist-credentials: false
