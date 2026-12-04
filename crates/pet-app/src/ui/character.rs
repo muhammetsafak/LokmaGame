@@ -11,7 +11,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use eframe::egui::{Color32, Mesh, Painter, Pos2, Rect, Shape};
+use eframe::egui::{Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
 
 use super::sprite::{self, Brows, Eyes, Face, Grid, Mouth, Pixel, Stamp};
 use super::theme;
@@ -107,10 +107,42 @@ impl Reaction {
     }
 }
 
+/// Why the pet is trying to get the user's attention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Nudge {
+    /// The activity streak is about to break: hops, and says so.
+    Warn,
+    /// The streak is gone and the user is away: sways slowly and asks where
+    /// they are. Stays until they are back.
+    Call,
+}
+
+impl Nudge {
+    /// What the pet's speech bubble says.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Warn => "Seri bozulmak üzere!",
+            Self::Call => "Neredesin?",
+        }
+    }
+
+    fn colour(self) -> Color32 {
+        match self {
+            Self::Warn => theme::WARN,
+            Self::Call => theme::TEXT,
+        }
+    }
+}
+
 /// What to draw this frame.
 #[derive(Debug, Clone, Copy)]
 pub struct Look {
     pub expression: Expression,
+    /// A nudge to show, if the pet is calling for the user.
+    pub nudge: Option<Nudge>,
+    /// Whether a warning still hops. The hopping runs at the fast frame rate,
+    /// so the caller ends it after a while; the bubble stays either way.
+    pub nudge_lively: bool,
     /// The care reaction and how many seconds it has been playing.
     pub reaction: Option<(Reaction, f32)>,
     /// Seconds since the level-up started, while its sparkles play.
@@ -128,6 +160,23 @@ const GROUND: f32 = 160.0;
 const HOP_CELLS: f32 = 7.0;
 /// Widest sideways shake of the refusal, in sprite pixels.
 const SHAKE_CELLS: f32 = 2.0;
+
+/// The warning hops come in bursts of two, one burst per period (seconds).
+const WARN_PERIOD: f64 = 1.6;
+/// How long a burst lasts, in seconds; the rest of the period is still.
+const WARN_BURST: f64 = 0.8;
+/// Height of the warning hops, in sprite pixels.
+const WARN_HOP_CELLS: f32 = 2.0;
+/// The calling pet takes one step of its sway this often (seconds): slow
+/// enough for the calm frame rate to show every step.
+const CALL_STEP_SECONDS: f64 = 1.5;
+/// The sway, in sprite pixels from the resting place: right, back, left, back.
+const CALL_SWAY: [i32; 4] = [0, 1, 0, -1];
+
+/// Room between the speech bubble's tail tip and the top of the sprite grid,
+/// and the tail's height, in points.
+const BUBBLE_TIP_GAP: f32 = 2.0;
+const BUBBLE_TAIL: f32 = 5.0;
 
 /// Where the sprite grid sits on screen. Every coordinate is `origin + n * cell`
 /// computed the same way for both neighbours of an edge, so adjacent squares
@@ -228,6 +277,14 @@ pub fn paint(painter: &Painter, stage: Rect, time: f64, look: &Look) {
         Some(Reaction::Eat) => lift = u32::from((seconds * TAU * 2.5).sin() > 0.0),
         _ => {}
     }
+    // A care reaction has the body's attention; the nudge moves it otherwise.
+    if reaction.is_none() {
+        match look.nudge {
+            Some(Nudge::Warn) if look.nudge_lively => hop = warn_hop(time),
+            Some(Nudge::Call) => shake = call_sway(time),
+            Some(Nudge::Warn) | None => {}
+        }
+    }
 
     // Place the grid on whole device pixels.
     let ppp = painter.pixels_per_point();
@@ -267,6 +324,64 @@ pub fn paint(painter: &Painter, stage: Rect, time: f64, look: &Look) {
     {
         paint_zzz(painter, &body, time);
     }
+    if let Some(nudge) = look.nudge {
+        paint_bubble(painter, stage, raster.top, nudge);
+    }
+}
+
+/// Height of the warning hop at `time`, in whole sprite pixels: two arcs, then
+/// still until the next burst.
+fn warn_hop(time: f64) -> i32 {
+    let phase = time.rem_euclid(WARN_PERIOD);
+    if phase >= WARN_BURST {
+        return 0;
+    }
+    let arcs = (phase / WARN_BURST) as f32 * TAU;
+    (arcs.sin().abs() * WARN_HOP_CELLS).round() as i32
+}
+
+/// Sideways offset of the calling pet at `time`, in whole sprite pixels.
+fn call_sway(time: f64) -> i32 {
+    let step = (time.max(0.0) / CALL_STEP_SECONDS) as usize;
+    CALL_SWAY[step % CALL_SWAY.len()]
+}
+
+/// The speech bubble above the pet's head, with a tail pointing down at it.
+/// `head_top` is the top of the sprite grid at rest; the bubble does not hop
+/// with the body, so the text holds still. It sits below the toast.
+fn paint_bubble(painter: &Painter, stage: Rect, head_top: f32, nudge: Nudge) {
+    let ppp = painter.pixels_per_point();
+    let snap = |value: f32| (value * ppp).round() / ppp;
+    let colour = nudge.colour();
+    let galley = painter.layout(
+        nudge.text().to_owned(),
+        FontId::proportional(13.0),
+        colour,
+        stage.width() - 24.0,
+    );
+    let size = galley.size() + Vec2::new(20.0, 10.0);
+    let bottom = snap(head_top - BUBBLE_TIP_GAP - BUBBLE_TAIL);
+    let centre = snap(stage.center().x);
+    let rect = Rect::from_min_max(
+        Pos2::new(snap(centre - size.x / 2.0), snap(bottom - size.y)),
+        Pos2::new(snap(centre + size.x / 2.0), bottom),
+    );
+    let edge = Stroke::new(1.0, theme::CARD_EDGE);
+    painter.rect_filled(rect, 10.0, theme::CARD);
+    painter.rect_stroke(rect, 10.0, edge, StrokeKind::Inside);
+
+    // The tail covers the bubble's edge where it joins, then gets its own.
+    let tip = Pos2::new(centre, bottom + BUBBLE_TAIL);
+    let left = Pos2::new(centre - 4.0, bottom - 0.5);
+    let right = Pos2::new(centre + 4.0, bottom - 0.5);
+    painter.add(Shape::convex_polygon(
+        vec![left, right, tip],
+        theme::CARD,
+        Stroke::NONE,
+    ));
+    painter.line_segment([left, tip], edge);
+    painter.line_segment([right, tip], edge);
+    painter.galley(rect.min + Vec2::new(10.0, 5.0), galley, colour);
 }
 
 /// A flat oval on the ground under the feet, three rows tall (the grid's last
@@ -592,24 +707,144 @@ mod tests {
 
     #[test]
     fn every_edge_lies_on_a_device_pixel_at_any_display_scale() {
-        let look = Look {
-            expression: Expression::Happy,
-            reaction: Some((Reaction::Play, 0.4)),
-            sparkles: Some(0.3),
-        };
-        for ppp in [1.0, 1.25, 1.5, 2.0] {
-            let squares = painted_squares(&look, 1.7, ppp);
-            assert!(squares.len() > 50, "the pet is drawn");
-            for [min_x, min_y, max_x, max_y] in squares {
-                for edge in [min_x, min_y, max_x, max_y] {
-                    let device = edge * ppp;
-                    assert!(
-                        (device - device.round()).abs() < 0.01,
-                        "edge {edge} is not on a device pixel at {ppp}x"
-                    );
+        let looks = [
+            Look {
+                expression: Expression::Happy,
+                nudge: None,
+                nudge_lively: true,
+                reaction: Some((Reaction::Play, 0.4)),
+                sparkles: Some(0.3),
+            },
+            // A warning hop in mid-air, and a sway step to the side.
+            Look {
+                expression: Expression::Calm,
+                nudge: Some(Nudge::Warn),
+                nudge_lively: true,
+                reaction: None,
+                sparkles: None,
+            },
+            Look {
+                expression: Expression::Calm,
+                nudge: Some(Nudge::Call),
+                nudge_lively: true,
+                reaction: None,
+                sparkles: None,
+            },
+        ];
+        for look in looks {
+            // 0.2 s into a warning burst is the top of its first arc; 1.6 s
+            // into the sway is its first step.
+            for time in [0.2, 1.7] {
+                for ppp in [1.0, 1.25, 1.5, 2.0] {
+                    let squares = painted_squares(&look, time, ppp);
+                    assert!(squares.len() > 50, "the pet is drawn");
+                    for [min_x, min_y, max_x, max_y] in squares {
+                        for edge in [min_x, min_y, max_x, max_y] {
+                            let device = edge * ppp;
+                            assert!(
+                                (device - device.round()).abs() < 0.01,
+                                "edge {edge} is not on a device pixel at {ppp}x"
+                            );
+                        }
+                    }
                 }
             }
         }
+    }
+
+    /// Every piece of text a look paints.
+    fn painted_texts(look: &Look, time: f64) -> Vec<String> {
+        use eframe::egui::{self, Context, RawInput};
+        let ctx = Context::default();
+        let stage = Rect::from_min_size(Pos2::ZERO, Vec2::new(236.0, 176.0));
+        let mut output = ctx.run_pass(RawInput::default(), |ctx| {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            paint(&painter, stage, time, look);
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn look(nudge: Option<Nudge>) -> Look {
+        Look {
+            expression: Expression::Calm,
+            nudge,
+            nudge_lively: true,
+            reaction: None,
+            sparkles: None,
+        }
+    }
+
+    #[test]
+    fn a_nudge_is_said_in_a_bubble_and_no_nudge_says_nothing() {
+        assert_eq!(
+            painted_texts(&look(Some(Nudge::Warn)), 0.0),
+            ["Seri bozulmak üzere!"]
+        );
+        assert_eq!(painted_texts(&look(Some(Nudge::Call)), 0.0), ["Neredesin?"]);
+        assert!(painted_texts(&look(None), 0.0).is_empty());
+    }
+
+    #[test]
+    fn the_warning_hops_twice_per_burst_then_keeps_still() {
+        // Whole sprite pixels, never more than the declared height.
+        let heights: Vec<i32> = (0..160)
+            .map(|step| warn_hop(f64::from(step) * 0.01))
+            .collect();
+        assert!(heights.iter().all(|&h| (0..=2).contains(&h)));
+        assert_eq!(heights[0], 0, "a burst starts on the ground");
+        assert_eq!(heights[20], 2, "first arc peaks");
+        assert_eq!(heights[40], 0, "and lands");
+        assert_eq!(heights[60], 2, "second arc peaks");
+        assert!(heights[80..].iter().all(|&h| h == 0), "then rest");
+        // The next period starts the same way.
+        assert_eq!(warn_hop(WARN_PERIOD + 0.25 * WARN_BURST), 2);
+    }
+
+    #[test]
+    fn the_calling_pet_sways_one_sprite_pixel_at_a_time_and_comes_back() {
+        let steps: Vec<i32> = (0..8)
+            .map(|step| call_sway(f64::from(step) * CALL_STEP_SECONDS + 0.1))
+            .collect();
+        assert_eq!(steps, [0, 1, 0, -1, 0, 1, 0, -1]);
+    }
+
+    #[test]
+    fn the_nudge_lifts_the_body_but_a_care_reaction_wins() {
+        // Top of the first warning arc: the body is two sprite pixels up, so
+        // some square lies higher than any does for the same look at rest.
+        let highest = |look: &Look, time: f64| {
+            painted_squares(look, time, 1.0)
+                .iter()
+                .map(|square| square[1])
+                .fold(f32::MAX, f32::min)
+        };
+        let rest = highest(&look(None), 0.2);
+        let hopping = highest(&look(Some(Nudge::Warn)), 0.2);
+        assert!(hopping < rest, "{hopping} should be above {rest}");
+        // A warning that is no longer lively keeps its bubble but stays down.
+        let settled = Look {
+            nudge_lively: false,
+            ..look(Some(Nudge::Warn))
+        };
+        assert_eq!(highest(&settled, 0.2), rest);
+        assert_eq!(painted_texts(&settled, 0.2), ["Seri bozulmak üzere!"]);
+        // A refusal in the same moment owns the body: the nudge adds no hop.
+        let refusing = |nudge| Look {
+            reaction: Some((Reaction::Refuse, 0.0)),
+            ..look(nudge)
+        };
+        assert_eq!(
+            highest(&refusing(Some(Nudge::Warn)), 0.2),
+            highest(&refusing(None), 0.2)
+        );
     }
 
     #[test]
@@ -623,12 +858,16 @@ mod tests {
                 Some((Reaction::Refuse, 0.2)),
             ];
             for reaction in reactions {
-                let look = Look {
-                    expression,
-                    reaction,
-                    sparkles: reaction.map(|(_, seconds)| seconds),
-                };
-                assert!(!painted_squares(&look, 3.3, 1.0).is_empty());
+                for nudge in [None, Some(Nudge::Warn), Some(Nudge::Call)] {
+                    let look = Look {
+                        expression,
+                        nudge,
+                        nudge_lively: true,
+                        reaction,
+                        sparkles: reaction.map(|(_, seconds)| seconds),
+                    };
+                    assert!(!painted_squares(&look, 3.3, 1.0).is_empty());
+                }
             }
         }
     }

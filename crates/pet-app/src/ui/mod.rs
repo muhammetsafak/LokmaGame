@@ -14,6 +14,9 @@
 //! bookkeeping (`logic`) runs, and only when the tray or a timer wakes the app:
 //! the exit timer, the updater's timers and, while a tray icon exists, one slow
 //! timer ([`TRAY_REFRESH`]) so that the icon keeps following the pet's mood.
+//! While an activity streak is running down (it is above zero and the user is
+//! idle, but not yet away) that timer is [`STREAK_REFRESH`] instead, so the
+//! tray's warning is not missed in the short window before the streak breaks.
 
 mod character;
 mod hud;
@@ -32,7 +35,7 @@ use eframe::egui::{
     self, Color32, Key, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, UiBuilder, Vec2,
     ViewportCommand, Visuals,
 };
-use pet_core::Rules;
+use pet_core::{Rules, StreakPhase, StreakStatus};
 
 use crate::autostart::{Autostart, AutostartError};
 use crate::engine::{ActionRecord, Command, Runtime, Snapshot, StorageStatus};
@@ -41,7 +44,7 @@ use crate::settings::{SettingsFile, SettingsStore};
 use crate::startup::unix_now_ms;
 use crate::store::{LoadSource, StoreError};
 use crate::update::{UpdateHandle, UpdateState, hand_over};
-use character::{Expression, Look, REACTION_SECONDS, Reaction};
+use character::{Expression, Look, Nudge, REACTION_SECONDS, Reaction};
 use hud::{ToastKind, Warning, is_game_locked};
 use menu::{AutostartItem, Choice, MenuModel, Request, UpdateCheckItem, update_entry};
 use tray::{Tray, TrayCommand};
@@ -61,6 +64,9 @@ const ACTIVE_AFTER_INPUT: Duration = Duration::from_millis(1500);
 /// need running low), so this is far from time-critical and the wake-up is
 /// next to free.
 const TRAY_REFRESH: Duration = Duration::from_secs(30);
+/// The hidden window's wake-up while a streak is running down. The warning
+/// phase before a break is a minute long, so 30 seconds could miss it.
+const STREAK_REFRESH: Duration = Duration::from_secs(5);
 
 /// How long a toast stays.
 const TOAST_SECONDS: f32 = 3.5;
@@ -187,6 +193,8 @@ struct PetApp {
     visible: bool,
 
     seen_action_seq: u64,
+    streak_watch: StreakWatch,
+    phase_clock: PhaseClock,
     reaction: Option<(Reaction, Instant)>,
     sparkles: Option<Instant>,
     toast: Option<Toast>,
@@ -242,7 +250,7 @@ impl PetApp {
     ) -> Self {
         apply_visuals(&cc.egui_ctx);
         let snapshot = runtime.snapshot();
-        let tray = match Tray::new(&cc.egui_ctx, face(&snapshot, rules.need_max)) {
+        let tray = match Tray::new(&cc.egui_ctx, tray_face(&snapshot, rules.need_max)) {
             Ok(tray) => Some(tray),
             Err(err) => {
                 eprintln!("lokmagame: the tray icon is unavailable: {err}");
@@ -257,6 +265,7 @@ impl PetApp {
             until: now + Duration::from_secs_f32(NOTICE_SECONDS),
         });
         let seen_action_seq = snapshot.last_action.map_or(0, |record| record.seq);
+        let snapshot_streak = snapshot.streak;
         let visible = !options.start_hidden;
         let mut autostart_needs_install = false;
         let autostart = match Autostart::system() {
@@ -291,6 +300,8 @@ impl PetApp {
             position: PositionTracker::new(saved),
             visible,
             seen_action_seq,
+            streak_watch: StreakWatch::new(&snapshot_streak),
+            phase_clock: PhaseClock::new(snapshot_streak.phase, now),
             reaction: None,
             sparkles: None,
             toast,
@@ -484,7 +495,7 @@ impl PetApp {
     /// bookkeeping pass, so it also works while the window is hidden; it only
     /// touches the tray when the expression changed.
     fn sync_tray_icon(&mut self) {
-        let expression = face(&self.snapshot, self.rules.need_max);
+        let expression = tray_face(&self.snapshot, self.rules.need_max);
         if let Some(tray) = self.tray.as_mut() {
             tray.show_expression(expression);
         }
@@ -579,6 +590,23 @@ impl PetApp {
         {
             self.seen_action_seq = record.seq;
             self.on_action(record, now);
+        }
+    }
+
+    /// Tells the user once they are back that their streak broke while they
+    /// were away. Runs with every bookkeeping pass; a hidden window keeps the
+    /// notice waiting until it is shown, since nobody would see the toast.
+    fn follow_streak(&mut self, now: Instant) {
+        self.phase_clock.observe(self.snapshot.streak.phase, now);
+        if is_game_locked(&self.snapshot) {
+            return;
+        }
+        if self
+            .streak_watch
+            .observe(&self.snapshot.streak, self.visible)
+        {
+            self.set_toast("Seri bozuldu".to_owned(), ToastKind::Bad, now);
+            self.active_until = self.active_until.max(now + ACTIVE_AFTER_INPUT);
         }
     }
 
@@ -714,9 +742,15 @@ impl PetApp {
             visible: self.visible,
             animating: self.reaction.is_some()
                 || self.sparkles.is_some()
+                || warn_is_lively(&self.snapshot, self.phase_clock.age(now), &self.rules)
                 || now < self.active_until
                 || self.position.is_pending(),
             has_tray: self.tray.is_some(),
+            streak_running_down: streak_running_down(
+                &self.snapshot,
+                self.phase_clock.age(now),
+                &self.rules,
+            ),
             restart_in: self.restart_at.map(|at| at.saturating_duration_since(now)),
             install_grace_in: self
                 .install_attempt
@@ -738,6 +772,8 @@ struct WakeInputs {
     /// Something moves (a reaction, sparkles, recent input, a window move).
     animating: bool,
     has_tray: bool,
+    /// The streak is above zero and the user idle, but not yet away.
+    streak_running_down: bool,
     restart_in: Option<Duration>,
     install_grace_in: Option<Duration>,
     exit_in: Option<Duration>,
@@ -760,8 +796,13 @@ fn next_wake(inputs: &WakeInputs) -> Option<Duration> {
         });
     } else if inputs.has_tray {
         // Hidden: the tray (or a timer) wakes the app; this slow one keeps the
-        // tray icon's expression current.
-        want(TRAY_REFRESH);
+        // tray icon's expression current, a little faster while a streak is
+        // about to break.
+        want(if inputs.streak_running_down {
+            STREAK_REFRESH
+        } else {
+            TRAY_REFRESH
+        });
     }
     for duration in [inputs.restart_in, inputs.install_grace_in, inputs.exit_in]
         .into_iter()
@@ -784,6 +825,7 @@ impl eframe::App for PetApp {
         self.follow_updater(ctx, now);
         self.restart_if_due(ctx, now);
         self.refresh_snapshot(now);
+        self.follow_streak(now);
         self.sync_tray_icon();
         self.expire_animations(now);
         self.track_input(ctx, now);
@@ -814,6 +856,7 @@ impl eframe::App for PetApp {
             // either way.
             let locked = is_game_locked(&self.snapshot);
             let mood = face(&self.snapshot, self.rules.need_max).describe();
+            let nudge = nudge_of(&self.snapshot).map(Nudge::text);
             response.widget_info(|| {
                 let label = if locked {
                     format!(
@@ -823,8 +866,9 @@ impl eframe::App for PetApp {
                     )
                 } else {
                     format!(
-                        "Evcil hayvan, {}. Menüyü açmak için sağ tıklayın ya da Enter'a basın",
-                        mood.to_lowercase()
+                        "Evcil hayvan, {}.{} Menüyü açmak için sağ tıklayın ya da Enter'a basın",
+                        mood.to_lowercase(),
+                        nudge.map_or_else(String::new, |text| format!(" {text}"))
                     )
                 };
                 egui::WidgetInfo::labeled(egui::Role::Button, true, label)
@@ -938,6 +982,8 @@ impl PetApp {
         let time = now.duration_since(self.started).as_secs_f64();
         let look = Look {
             expression: face(&self.snapshot, self.rules.need_max),
+            nudge: nudge_of(&self.snapshot),
+            nudge_lively: warn_is_lively(&self.snapshot, self.phase_clock.age(now), &self.rules),
             reaction: self
                 .reaction
                 .map(|(reaction, since)| (reaction, now.duration_since(since).as_secs_f32())),
@@ -957,7 +1003,13 @@ impl PetApp {
         );
         let warning = Warning::of(&self.snapshot, self.engine_stopped);
         ui.scope_builder(UiBuilder::new().max_rect(card), |ui| {
-            hud::card(ui, &self.snapshot, self.rules.need_max, warning);
+            hud::card(
+                ui,
+                &self.snapshot,
+                self.rules.need_max,
+                &self.rules.streak_tiers,
+                warning,
+            );
         });
     }
 }
@@ -1126,6 +1178,119 @@ fn face(snapshot: &Snapshot, need_max: u32) -> Expression {
     }
 }
 
+/// How the pet calls for the user, from the streak's phase. Nothing while the
+/// game is locked (the streak is a made-up default then). A streak at zero
+/// has nothing to lose, so the warning phase says nothing; being away is
+/// called out whatever the streak was.
+fn nudge_of(snapshot: &Snapshot) -> Option<Nudge> {
+    if is_game_locked(snapshot) {
+        return None;
+    }
+    match snapshot.streak.phase {
+        StreakPhase::AtRisk if snapshot.streak.streak_ms > 0 => Some(Nudge::Warn),
+        StreakPhase::Away => Some(Nudge::Call),
+        StreakPhase::Steady | StreakPhase::Counting | StreakPhase::AtRisk => None,
+    }
+}
+
+/// The tray icon's expression: the pet's face, but worried while it is
+/// calling for the user (the window may be hidden, the tray is then the only
+/// place to notice). A sad pet stays sad: that face already stands out and
+/// says more.
+fn tray_face(snapshot: &Snapshot, need_max: u32) -> Expression {
+    let expression = face(snapshot, need_max);
+    if nudge_of(snapshot).is_some() && expression != Expression::Sad {
+        Expression::Worried
+    } else {
+        expression
+    }
+}
+
+/// How long the streak's phase has been what it is, as the UI saw it. The
+/// engine freezes `away_ms` while the activity meter is paused (a locked
+/// screen, a game left locked by a newer save), so a phase can stay put for
+/// hours; the fast timers below must not run for as long as that.
+#[derive(Debug, Clone, Copy)]
+struct PhaseClock {
+    phase: StreakPhase,
+    since: Instant,
+}
+
+impl PhaseClock {
+    fn new(phase: StreakPhase, now: Instant) -> Self {
+        Self { phase, since: now }
+    }
+
+    fn observe(&mut self, phase: StreakPhase, now: Instant) {
+        if phase != self.phase {
+            *self = Self::new(phase, now);
+        }
+    }
+
+    fn age(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.since)
+    }
+}
+
+/// Whether the warning still hops, which runs at the fast frame rate: for the
+/// length of the warning phase after the UI saw it begin, no longer. A phase
+/// that outlasts it is frozen (the screen is locked, say), and the pet then
+/// only keeps its bubble, at the calm frame rate.
+fn warn_is_lively(snapshot: &Snapshot, phase_age: Duration, rules: &Rules) -> bool {
+    nudge_of(snapshot) == Some(Nudge::Warn)
+        && phase_age < Duration::from_millis(rules.streak_warn_ms)
+}
+
+/// The streak is above zero and the user has stopped, but the break is still
+/// ahead: the stretch in which a hidden window must look often. Counting and
+/// at-risk together take at most `streak_break_ms`; a phase that has lasted
+/// longer than that is frozen, and the slow interval is enough.
+fn streak_running_down(snapshot: &Snapshot, phase_age: Duration, rules: &Rules) -> bool {
+    !is_game_locked(snapshot)
+        && snapshot.streak.streak_ms > 0
+        && matches!(
+            snapshot.streak.phase,
+            StreakPhase::Counting | StreakPhase::AtRisk
+        )
+        && phase_age < Duration::from_millis(rules.streak_break_ms)
+}
+
+/// Notices that a streak broke, to tell the user when they are back. The
+/// streak only ever grows until it breaks, so a lower value than the last one
+/// seen is a break, whenever the UI got to look. The one blind spot: a window
+/// that is hidden and has no tray never wakes (it can only be hidden through
+/// the tray, so this is `--start-hidden` after the tray failed), and a streak
+/// that broke and regrew past its old value in that time goes unnoticed.
+#[derive(Debug, Clone, Copy)]
+struct StreakWatch {
+    seen_streak_ms: u64,
+    /// A break the user has not been told about yet.
+    broken: bool,
+}
+
+impl StreakWatch {
+    fn new(streak: &StreakStatus) -> Self {
+        Self {
+            seen_streak_ms: streak.streak_ms,
+            broken: false,
+        }
+    }
+
+    /// Takes a new look at the streak. `true` once, when a break is known, the
+    /// user is back (the phase is no longer `Away`) and the window is shown.
+    fn observe(&mut self, streak: &StreakStatus, window_shown: bool) -> bool {
+        if streak.streak_ms < self.seen_streak_ms {
+            self.broken = true;
+        }
+        self.seen_streak_ms = streak.streak_ms;
+        let due = self.broken && streak.phase != StreakPhase::Away && window_shown;
+        if due {
+            self.broken = false;
+        }
+        due
+    }
+}
+
 fn apply_visuals(ctx: &egui::Context) {
     let mut visuals = Visuals::dark();
     visuals.panel_fill = Color32::TRANSPARENT;
@@ -1176,6 +1341,7 @@ mod tests {
             visible,
             animating: false,
             has_tray,
+            streak_running_down: false,
             restart_in: None,
             install_grace_in: None,
             exit_in: None,
@@ -1328,6 +1494,271 @@ mod tests {
         assert_eq!(face(&snapshot, 100), Expression::Sad);
         snapshot.storage.pet_load = LoadSource::FutureVersion { found: 9 };
         assert_eq!(face(&snapshot, 100), Expression::Calm);
+    }
+
+    fn snapshot_with(streak_ms: u64, phase: StreakPhase, pet_load: LoadSource) -> Snapshot {
+        Snapshot {
+            revision: 1,
+            at_ms: 0,
+            hunger: 100,
+            happiness: 100,
+            energy: 100,
+            mood: pet_core::Mood::Content,
+            points: 0,
+            xp: 0,
+            level: pet_core::LevelProgress {
+                level: 1,
+                xp_into_level: 0,
+                xp_for_next_level: 100,
+            },
+            streak: StreakStatus {
+                streak_ms,
+                bonus_percent: 0,
+                next_tier_ms: Some(900_000),
+                phase,
+            },
+            window_position: None,
+            activity: pet_sources::ActivityStatus::Active,
+            idle_kind: None,
+            providers: Vec::new(),
+            last_action: None,
+            storage: storage(pet_load, LoadSource::Missing),
+        }
+    }
+
+    fn playing(streak_ms: u64, phase: StreakPhase) -> Snapshot {
+        snapshot_with(streak_ms, phase, LoadSource::Primary)
+    }
+
+    #[test]
+    fn a_warning_needs_a_streak_to_lose() {
+        assert_eq!(nudge_of(&playing(0, StreakPhase::AtRisk)), None);
+        assert_eq!(
+            nudge_of(&playing(60_000, StreakPhase::AtRisk)),
+            Some(Nudge::Warn)
+        );
+    }
+
+    #[test]
+    fn being_away_is_called_out_with_or_without_a_streak() {
+        for streak_ms in [0, 60_000] {
+            assert_eq!(
+                nudge_of(&playing(streak_ms, StreakPhase::Away)),
+                Some(Nudge::Call),
+                "streak {streak_ms}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pet_that_has_the_users_attention_does_not_nudge() {
+        for phase in [StreakPhase::Steady, StreakPhase::Counting] {
+            for streak_ms in [0, 60_000] {
+                assert_eq!(nudge_of(&playing(streak_ms, phase)), None, "{phase:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_locked_game_never_nudges() {
+        let future = LoadSource::FutureVersion { found: 9 };
+        for phase in [StreakPhase::AtRisk, StreakPhase::Away] {
+            let snapshot = snapshot_with(60_000, phase, future.clone());
+            assert_eq!(nudge_of(&snapshot), None, "{phase:?}");
+            assert_eq!(tray_face(&snapshot, 100), Expression::Calm);
+            assert!(!streak_running_down(
+                &snapshot,
+                Duration::ZERO,
+                &Rules::default()
+            ));
+            assert!(!warn_is_lively(
+                &snapshot,
+                Duration::ZERO,
+                &Rules::default()
+            ));
+        }
+    }
+
+    #[test]
+    fn the_tray_turns_worried_while_the_pet_calls_but_keeps_a_sad_face() {
+        let calm = playing(60_000, StreakPhase::Steady);
+        assert_eq!(tray_face(&calm, 100), Expression::Happy);
+        for (streak_ms, phase) in [(60_000, StreakPhase::AtRisk), (0, StreakPhase::Away)] {
+            assert_eq!(
+                tray_face(&playing(streak_ms, phase), 100),
+                Expression::Worried
+            );
+        }
+        // No streak to lose: the warning phase changes nothing.
+        assert_eq!(
+            tray_face(&playing(0, StreakPhase::AtRisk), 100),
+            Expression::Happy
+        );
+        let mut sad = playing(0, StreakPhase::Away);
+        sad.mood = pet_core::Mood::Sad;
+        assert_eq!(tray_face(&sad, 100), Expression::Sad);
+    }
+
+    #[test]
+    fn a_break_is_announced_once_when_the_user_is_back() {
+        let status = |streak_ms, phase| playing(streak_ms, phase).streak;
+        let mut watch = StreakWatch::new(&status(600_000, StreakPhase::Steady));
+        // Running down, then broken while away: nothing to say yet.
+        assert!(!watch.observe(&status(600_000, StreakPhase::AtRisk), true));
+        assert!(!watch.observe(&status(0, StreakPhase::Away), true));
+        assert!(!watch.observe(&status(0, StreakPhase::Away), true));
+        // Back: once.
+        assert!(watch.observe(&status(0, StreakPhase::Steady), true));
+        assert!(!watch.observe(&status(5_000, StreakPhase::Steady), true));
+    }
+
+    #[test]
+    fn a_break_noticed_only_after_the_return_is_announced_too() {
+        // A hidden window looks rarely: the first look may be after the user
+        // came back and the new streak started growing.
+        let status = |streak_ms| playing(streak_ms, StreakPhase::Steady).streak;
+        let mut watch = StreakWatch::new(&status(600_000));
+        assert!(watch.observe(&status(20_000), true));
+    }
+
+    #[test]
+    fn a_break_waits_for_the_window_to_be_shown() {
+        let status = |streak_ms| playing(streak_ms, StreakPhase::Steady).streak;
+        let mut watch = StreakWatch::new(&status(600_000));
+        assert!(!watch.observe(&status(20_000), false));
+        assert!(!watch.observe(&status(25_000), false));
+        assert!(watch.observe(&status(30_000), true));
+        assert!(!watch.observe(&status(35_000), true));
+    }
+
+    #[test]
+    fn a_growing_streak_or_none_is_never_a_break() {
+        let status = |streak_ms| playing(streak_ms, StreakPhase::Steady).streak;
+        let mut watch = StreakWatch::new(&status(0));
+        for streak_ms in [0, 0, 5_000, 5_000, 90_000] {
+            assert!(!watch.observe(&status(streak_ms), true), "{streak_ms}");
+        }
+    }
+
+    #[test]
+    fn a_hidden_window_looks_every_few_seconds_while_a_streak_runs_down() {
+        let down = |visible| WakeInputs {
+            streak_running_down: true,
+            ..quiet(visible, true)
+        };
+        assert_eq!(next_wake(&down(false)), Some(STREAK_REFRESH));
+        assert!(STREAK_REFRESH <= Duration::from_secs(5));
+        // Shown, frames already run.
+        assert_eq!(next_wake(&down(true)), Some(CALM_FRAME));
+    }
+
+    #[test]
+    fn the_running_down_stretch_is_a_streak_above_zero_while_counting_or_at_risk() {
+        let rules = Rules::default();
+        let now = Duration::ZERO;
+        for phase in [StreakPhase::Counting, StreakPhase::AtRisk] {
+            assert!(
+                streak_running_down(&playing(60_000, phase), now, &rules),
+                "{phase:?}"
+            );
+            assert!(
+                !streak_running_down(&playing(0, phase), now, &rules),
+                "{phase:?}"
+            );
+        }
+        for phase in [StreakPhase::Steady, StreakPhase::Away] {
+            assert!(
+                !streak_running_down(&playing(60_000, phase), now, &rules),
+                "{phase:?}"
+            );
+        }
+        // Not running down: the hidden window keeps today's slow interval.
+        assert_eq!(next_wake(&quiet(false, true)), Some(TRAY_REFRESH));
+    }
+
+    #[test]
+    fn a_warning_hops_only_for_the_length_of_the_warning_phase() {
+        let rules = Rules::default();
+        let at_risk = playing(60_000, StreakPhase::AtRisk);
+        let warn = Duration::from_millis(rules.streak_warn_ms);
+        assert!(warn_is_lively(&at_risk, Duration::ZERO, &rules));
+        assert!(warn_is_lively(
+            &at_risk,
+            warn - Duration::from_millis(1),
+            &rules
+        ));
+        assert!(!warn_is_lively(&at_risk, warn, &rules));
+        // No streak to lose, or another phase: nothing to hop about.
+        assert!(!warn_is_lively(
+            &playing(0, StreakPhase::AtRisk),
+            Duration::ZERO,
+            &rules
+        ));
+        assert!(!warn_is_lively(
+            &playing(60_000, StreakPhase::Away),
+            Duration::ZERO,
+            &rules
+        ));
+    }
+
+    #[test]
+    fn a_warning_frozen_by_a_locked_screen_ends_up_at_the_calm_frame_rate() {
+        // The meter pauses while the screen is locked: `away_ms` stops, the
+        // phase stays `AtRisk` for as long as the lock lasts. Hours in, the
+        // visible window must not still ask for fast frames, and a hidden
+        // one must be back at the slow interval.
+        let rules = Rules::default();
+        let at_risk = playing(60_000, StreakPhase::AtRisk);
+        let hours = Duration::from_secs(8 * 3600);
+        let frozen_visible = WakeInputs {
+            animating: warn_is_lively(&at_risk, hours, &rules),
+            ..quiet(true, true)
+        };
+        assert_eq!(next_wake(&frozen_visible), Some(CALM_FRAME));
+        let frozen_hidden = WakeInputs {
+            streak_running_down: streak_running_down(&at_risk, hours, &rules),
+            ..quiet(false, true)
+        };
+        assert_eq!(next_wake(&frozen_hidden), Some(TRAY_REFRESH));
+        // While it is real, both still hurry.
+        let fresh = WakeInputs {
+            animating: warn_is_lively(&at_risk, Duration::from_secs(5), &rules),
+            ..quiet(true, true)
+        };
+        assert_eq!(next_wake(&fresh), Some(ACTIVE_FRAME));
+        let fresh_hidden = WakeInputs {
+            streak_running_down: streak_running_down(&at_risk, Duration::from_secs(5), &rules),
+            ..quiet(false, true)
+        };
+        assert_eq!(next_wake(&fresh_hidden), Some(STREAK_REFRESH));
+    }
+
+    #[test]
+    fn the_fast_polling_covers_counting_and_at_risk_but_not_a_longer_freeze() {
+        let rules = Rules::default();
+        let counting = playing(60_000, StreakPhase::Counting);
+        let break_ms = Duration::from_millis(rules.streak_break_ms);
+        // Counting lasts less than the break time, at risk a minute more.
+        assert!(streak_running_down(
+            &counting,
+            break_ms - Duration::from_millis(1),
+            &rules
+        ));
+        assert!(!streak_running_down(&counting, break_ms, &rules));
+    }
+
+    #[test]
+    fn the_phase_clock_restarts_on_a_change_only() {
+        let t0 = Instant::now();
+        let mut clock = PhaseClock::new(StreakPhase::Steady, t0);
+        let later = t0 + Duration::from_secs(40);
+        clock.observe(StreakPhase::Steady, later);
+        assert_eq!(clock.age(later), Duration::from_secs(40));
+        clock.observe(StreakPhase::Counting, later);
+        assert_eq!(clock.age(later), Duration::ZERO);
+        let after = later + Duration::from_secs(7);
+        clock.observe(StreakPhase::Counting, after);
+        assert_eq!(clock.age(after), Duration::from_secs(7));
     }
 
     #[test]

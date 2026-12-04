@@ -13,8 +13,9 @@ use eframe::egui::{self, Pos2, Rect, Vec2, ViewportBuilder, ViewportCommand};
 
 use crate::store::WindowPosition;
 
-/// Logical size of the window; the character stage on top, the HUD card below.
-pub const WINDOW_SIZE: Vec2 = Vec2::new(236.0, 336.0);
+/// Logical size of the window; the character stage on top, the HUD card below
+/// (header, experience, three needs and the streak, with room for a warning).
+pub const WINDOW_SIZE: Vec2 = Vec2::new(236.0, 358.0);
 
 /// A moved window is reported once it has stayed put for this long, so a drag
 /// produces one command and not hundreds.

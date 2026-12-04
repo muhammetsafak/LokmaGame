@@ -12,6 +12,7 @@ use eframe::egui::{
 use super::theme;
 use crate::engine::Snapshot;
 use crate::store::LoadSource;
+use pet_core::StreakStatus;
 use pet_sources::ActivityStatus;
 
 const ROW_HEIGHT: f32 = 18.0;
@@ -100,10 +101,48 @@ fn needs(snapshot: &Snapshot) -> [(&'static str, u32); 3] {
     ]
 }
 
+/// The streak multiplier as written in the card: `×1`, `×1,25`, `×1,5`, `×2`
+/// (a comma, the shortest exact decimal).
+fn multiplier_text(bonus_percent: u32) -> String {
+    let hundredths = 100 + bonus_percent;
+    let (whole, fraction) = (hundredths / 100, hundredths % 100);
+    match fraction {
+        0 => format!("×{whole}"),
+        f if f % 10 == 0 => format!("×{whole},{}", f / 10),
+        f => format!("×{whole},{f:02}"),
+    }
+}
+
+/// How far the streak has come on its way to the next multiplier tier, as a
+/// share of the bar. `streak_tiers` are the rules' `(streak_ms, bonus_percent)`
+/// pairs; the tier the streak stands in starts at the highest threshold it has
+/// reached (zero before the first one). At the top tier the bar is full.
+fn tier_progress(streak: &StreakStatus, streak_tiers: &[(u64, u32)]) -> f32 {
+    let Some(next) = streak.next_tier_ms else {
+        return if streak.bonus_percent > 0 { 1.0 } else { 0.0 };
+    };
+    let floor = streak_tiers
+        .iter()
+        .map(|(threshold, _)| *threshold)
+        .filter(|threshold| *threshold <= streak.streak_ms)
+        .max()
+        .unwrap_or(0);
+    let span = next.saturating_sub(floor).max(1);
+    let into = streak.streak_ms.saturating_sub(floor);
+    (into as f32 / span as f32).clamp(0.0, 1.0)
+}
+
 /// Draws the card into `ui` (which the caller has confined to the card's
 /// rectangle). While the game is locked it shows a notice instead of any
-/// value.
-pub fn card(ui: &mut Ui, snapshot: &Snapshot, need_max: u32, warning: Option<Warning>) {
+/// value. `streak_tiers` are the rules' multiplier tiers, only read to place
+/// the streak bar between two of them.
+pub fn card(
+    ui: &mut Ui,
+    snapshot: &Snapshot,
+    need_max: u32,
+    streak_tiers: &[(u64, u32)],
+    warning: Option<Warning>,
+) {
     if is_game_locked(snapshot) {
         locked_card(ui, warning);
         return;
@@ -122,10 +161,11 @@ pub fn card(ui: &mut Ui, snapshot: &Snapshot, need_max: u32, warning: Option<War
             // text is ever painted under a bar.
             let level = snapshot.level;
             let experience = format!("{}/{}", level.xp_into_level, level.xp_for_next_level);
+            let multiplier = multiplier_text(snapshot.streak.bonus_percent);
             let widest = needs(snapshot)
                 .iter()
                 .map(|(_, value)| value.to_string())
-                .chain(std::iter::once(experience.clone()))
+                .chain([experience.clone(), multiplier.clone()])
                 .map(|text| text_width(ui, &text))
                 .fold(MIN_VALUE_WIDTH, f32::max);
             let value_width = widest.min(width - LABEL_WIDTH - MIN_TRACK_WIDTH - VALUE_GAP);
@@ -135,6 +175,7 @@ pub fn card(ui: &mut Ui, snapshot: &Snapshot, need_max: u32, warning: Option<War
             for (label, value) in needs(snapshot) {
                 need_row(ui, width, value_width, label, value, need_max);
             }
+            streak_row(ui, width, value_width, &multiplier, snapshot, streak_tiers);
             if let Some(warning) = warning {
                 warning_row(ui, width, warning);
             }
@@ -260,6 +301,34 @@ fn need_row(
     bar_row(ui, bar, || format!("{label}: {value} / {max}"));
 }
 
+fn streak_row(
+    ui: &mut Ui,
+    width: f32,
+    value_width: f32,
+    value: &str,
+    snapshot: &Snapshot,
+    streak_tiers: &[(u64, u32)],
+) {
+    let streak = snapshot.streak;
+    let bar = BarRow {
+        width,
+        value_width,
+        label: "Seri",
+        share: tier_progress(&streak, streak_tiers),
+        fill: theme::POINTS,
+        value,
+    };
+    bar_row(ui, bar, || {
+        let minutes = streak.streak_ms / 60_000;
+        let tier = if streak.next_tier_ms.is_none() && streak.bonus_percent > 0 {
+            "en üst kademe"
+        } else {
+            "sonraki kademeye ilerleme"
+        };
+        format!("Seri: {minutes} dakika, çarpan {value}, {tier}")
+    });
+}
+
 struct BarRow<'a> {
     width: f32,
     /// Width of the value column, shared by every row.
@@ -383,7 +452,21 @@ pub fn toast(painter: &egui::Painter, stage: Rect, text: &str, kind: ToastKind) 
 mod tests {
     use super::*;
     use crate::engine::StorageStatus;
-    use pet_core::{LevelProgress, Mood};
+    use pet_core::{LevelProgress, Mood, StreakPhase};
+
+    /// The rules' multiplier tiers, never a copy of their numbers.
+    fn tiers() -> Vec<(u64, u32)> {
+        pet_core::Rules::default().streak_tiers
+    }
+
+    fn streak(streak_ms: u64, bonus_percent: u32, next_tier_ms: Option<u64>) -> StreakStatus {
+        StreakStatus {
+            streak_ms,
+            bonus_percent,
+            next_tier_ms,
+            phase: StreakPhase::Steady,
+        }
+    }
 
     fn snapshot(pet_load: LoadSource, cursors_load: LoadSource, read_only: bool) -> Snapshot {
         Snapshot {
@@ -425,7 +508,7 @@ mod tests {
     fn painted_text(snapshot: &Snapshot, warning: Option<Warning>) -> Vec<String> {
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            card(ui, snapshot, 100, warning);
+            card(ui, snapshot, 100, &tiers(), warning);
         });
         // Nothing renders these; dropping them unhandled would panic.
         output.textures_delta.clear();
@@ -505,5 +588,79 @@ mod tests {
         );
         let text = painted_text(&snapshot, Some(Warning::EngineStopped)).join("\n");
         assert!(text.contains(Warning::EngineStopped.text()), "{text}");
+    }
+
+    #[test]
+    fn a_normal_card_shows_the_streak_row_and_its_multiplier() {
+        let mut snapshot = snapshot(LoadSource::Primary, LoadSource::Primary, false);
+        snapshot.streak = streak(1_800_000, 50, Some(3_600_000));
+        let text = painted_text(&snapshot, None);
+        assert!(text.iter().any(|line| line == "Seri"), "{text:?}");
+        assert!(text.iter().any(|line| line == "×1,5"), "{text:?}");
+    }
+
+    #[test]
+    fn a_locked_card_paints_no_streak() {
+        let mut snapshot = snapshot(
+            LoadSource::FutureVersion { found: 9 },
+            LoadSource::Primary,
+            true,
+        );
+        snapshot.streak = streak(1_800_000, 50, Some(3_600_000));
+        let text = painted_text(&snapshot, None).join("\n");
+        assert!(!text.contains("Seri"), "{text}");
+        assert!(!text.contains('×'), "{text}");
+    }
+
+    #[test]
+    fn the_multiplier_is_written_with_a_comma_and_no_trailing_zeros() {
+        assert_eq!(multiplier_text(0), "×1");
+        assert_eq!(multiplier_text(25), "×1,25");
+        assert_eq!(multiplier_text(50), "×1,5");
+        assert_eq!(multiplier_text(5), "×1,05");
+        assert_eq!(multiplier_text(100), "×2");
+        assert_eq!(multiplier_text(150), "×2,5");
+    }
+
+    #[test]
+    fn the_bar_runs_from_the_tier_the_streak_stands_in_to_the_next_one() {
+        let tiers = tiers();
+        let (first, second) = (tiers[0], tiers[1]);
+        // Before the first tier: from zero.
+        let before = tier_progress(&streak(first.0 / 2, 0, Some(first.0)), &tiers);
+        assert!((before - 0.5).abs() < 1e-6, "{before}");
+        // Exactly on a tier: the new span starts empty.
+        let on = tier_progress(&streak(first.0, first.1, Some(second.0)), &tiers);
+        assert!(on.abs() < 1e-6, "{on}");
+        // Halfway between the first and the second tier.
+        let halfway = first.0 + (second.0 - first.0) / 2;
+        let mid = tier_progress(&streak(halfway, first.1, Some(second.0)), &tiers);
+        assert!((mid - 0.5).abs() < 1e-6, "{mid}");
+        // Nothing yet.
+        assert_eq!(tier_progress(&streak(0, 0, Some(first.0)), &tiers), 0.0);
+    }
+
+    #[test]
+    fn the_bar_is_full_at_the_top_tier_and_empty_without_tiers() {
+        let top = *tiers().last().expect("the default rules have tiers");
+        assert_eq!(
+            tier_progress(&streak(top.0 * 2, top.1, None), &tiers()),
+            1.0
+        );
+        assert_eq!(tier_progress(&streak(60_000, 0, None), &[]), 0.0);
+    }
+
+    #[test]
+    fn the_card_fits_the_window_with_every_row_and_a_warning() {
+        let snapshot = snapshot(LoadSource::Primary, LoadSource::Primary, false);
+        let ctx = egui::Context::default();
+        let mut height = 0.0;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            card(ui, &snapshot, 100, &tiers(), Some(Warning::SaveFailed));
+            height = ui.min_rect().height();
+        });
+        output.textures_delta.clear();
+        let room = super::super::window::WINDOW_SIZE.y - super::super::STAGE_HEIGHT - 8.0;
+        assert!(height <= room, "the card is {height} tall, room is {room}");
     }
 }
