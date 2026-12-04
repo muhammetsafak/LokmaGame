@@ -86,6 +86,18 @@ impl ActivityMeter {
         self.last_reading_ms = Some(now_ms);
         Observation { status, sample }
     }
+
+    /// The session is locked: no span is measured and the anchor is dropped,
+    /// so the first reading after the unlock only re-anchors (the time spent
+    /// locked never reaches `pet-core`). The status is [`ActivityStatus::Idle`]:
+    /// the user is away, which is a different thing from "cannot be measured".
+    pub fn pause(&mut self) -> Observation {
+        self.last_reading_ms = None;
+        Observation {
+            status: ActivityStatus::Idle,
+            sample: None,
+        }
+    }
 }
 
 /// Idle duration derived from `ext-idle-notify`-style notifications.
@@ -213,6 +225,20 @@ mod tests {
             assert_eq!(observed.status, ActivityStatus::Unavailable);
             assert_eq!(observed.sample, None);
         }
+    }
+
+    #[test]
+    fn pause_yields_no_sample_and_the_resume_only_anchors() {
+        let mut meter = ActivityMeter::new(THRESHOLD);
+        meter.observe(0, secs(1));
+        let paused = meter.pause();
+        assert_eq!(paused.status, ActivityStatus::Idle);
+        assert_eq!(paused.sample, None);
+        // The 10 minutes spent locked are not measured.
+        let resumed = meter.observe(600_000, secs(0));
+        assert_eq!(resumed.status, ActivityStatus::Active);
+        assert_eq!(resumed.sample, None);
+        assert_eq!(meter.observe(605_000, secs(1)).sample, sample(5_000, 1_000));
     }
 
     #[test]

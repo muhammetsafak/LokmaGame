@@ -121,9 +121,18 @@ impl SensorWorker {
 
     /// Reads the idle time once. `now_ms` is monotonic milliseconds from any
     /// fixed origin; consecutive readings are measured against each other.
+    ///
+    /// While the session is locked no idle reading is taken and the meter is
+    /// paused: no sample reaches the core, and the first reading after the
+    /// unlock only re-anchors, so the streak neither grows nor breaks
+    /// (ADR-016). A source that cannot tell (`None`) counts as unlocked.
     pub fn poll_idle(&mut self, now_ms: i64, sink: &dyn SensorSink) -> Result<(), SinkClosed> {
-        let reading = self.idle.idle_for();
-        let observation = self.meter.observe(now_ms, reading);
+        let observation = if self.idle.session_locked() == Some(true) {
+            self.meter.pause()
+        } else {
+            let reading = self.idle.idle_for();
+            self.meter.observe(now_ms, reading)
+        };
         sink.send(SensorEvent::Activity {
             observation,
             idle: self.idle.kind(),

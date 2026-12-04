@@ -9,6 +9,9 @@
 //! | Linux X11 | XScreenSaver extension | `X11` |
 //! | Linux Wayland | `ext-idle-notify-v1` | `ExtIdleNotify` |
 //!
+//! Only Windows also answers [`IdleSource::session_locked`] (a query, not an
+//! event listener); elsewhere it stays `None`.
+//!
 //! Where none of these works the source is [`IdleKind::Unavailable`]: the app
 //! keeps running, activity points just do not accrue. No API here listens to
 //! input events.
@@ -90,6 +93,15 @@ pub trait IdleSource: Send {
     /// Compare the result against the same threshold, never read it as an
     /// exact age.
     fn idle_for(&mut self) -> Result<Duration, IdleError>;
+
+    /// Whether the user session is locked (lock screen up).
+    ///
+    /// `Some(true)` / `Some(false)` when the platform can tell; `None` when it
+    /// cannot (unsupported platform, API error). Callers treat `None` like
+    /// "not locked". Only the Windows source answers today (ADR-016).
+    fn session_locked(&mut self) -> Option<bool> {
+        None
+    }
 }
 
 /// A source that never produces a reading.
@@ -254,6 +266,12 @@ mod tests {
             Err(IdleError::Unavailable("no compositor support".into()))
         );
         assert_eq!(source.reason(), "no compositor support");
+    }
+
+    #[test]
+    fn session_lock_is_unknown_by_default() {
+        let mut source = UnavailableSource::new("no compositor support");
+        assert_eq!(source.session_locked(), None);
     }
 
     #[test]

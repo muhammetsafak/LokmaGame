@@ -8,6 +8,11 @@
 //! Hands off the keyboard and mouse: `idle` grows. Touch either: it drops to
 //! 0 (on Wayland only `idle` >= 60 s and 0 are distinguishable, see
 //! `IdleSource::idle_for`).
+//!
+//! `locked` is `Some(true)` while the session is locked (Windows only; Win+L,
+//! then unlock again); `None` where the platform cannot tell. While locked the
+//! meter is paused: `span` stays `-` and the first reading after the unlock
+//! only re-anchors.
 
 use std::thread;
 use std::time::{Duration, Instant};
@@ -37,13 +42,18 @@ fn main() {
             Ok(idle) => format!("{:.1} s", idle.as_secs_f64()),
             Err(error) => error.to_string(),
         };
-        let observation = meter.observe(now_ms, reading);
+        let locked = source.session_locked();
+        let observation = if locked == Some(true) {
+            meter.pause()
+        } else {
+            meter.observe(now_ms, reading)
+        };
         let span = match observation.sample {
             Some(Event::ActivitySample { elapsed_ms, .. }) => format!("{elapsed_ms} ms"),
             _ => "-".to_string(),
         };
         println!(
-            "t={:>4} s  idle={shown}  status={:?}  span={span}",
+            "t={:>4} s  idle={shown}  locked={locked:?}  status={:?}  span={span}",
             started.elapsed().as_secs(),
             observation.status
         );
