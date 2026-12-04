@@ -15,6 +15,7 @@ use pet_app::engine::OpenError;
 use pet_app::instance_lock::InstanceLock;
 use pet_app::paths::DataPaths;
 use pet_app::startup::{StartupError, unix_now_ms};
+use pet_app::store::{PetFile, PetStore};
 use pet_core::Rules;
 use pet_sources::{ClaudeCodeProvider, CodexProvider, UnavailableSource};
 use serde_json::Value;
@@ -326,13 +327,86 @@ fn diagnose_output_for_an_unlocked_save_has_pet_values_and_no_lock_block() {
             "hunger",
             "level",
             "points",
+            "streak",
             "token_remainder",
             "xp"
         ]
     );
+    assert_eq!(
+        pet["streak"],
+        serde_json::json!({ "ms": 0, "bonus_percent": 0, "away_ms": 0, "phase": "steady" })
+    );
     assert_eq!(pet["points"], 0);
     assert_eq!(pet["level"], 1);
     assert_eq!(pet["hunger"], 100);
+}
+
+/// Writes a `pet.json` the way the engine would, with the given streak fields.
+fn write_pet_with_streak(sandbox: &Sandbox, streak_ms: u64, away_ms: u64) {
+    let paths = DataPaths::new(&sandbox.data);
+    paths.ensure_exists().unwrap();
+    let rules = Rules::default();
+    let mut state = pet_core::PetState::new(&rules);
+    state.streak_ms = streak_ms;
+    state.away_ms = away_ms;
+    PetStore::new(paths.pet_file())
+        .save(&PetFile::new(&state, unix_now_ms(), None))
+        .unwrap();
+}
+
+#[test]
+fn diagnose_reports_the_saved_streak_and_its_phase() {
+    let sandbox = Sandbox::new();
+    write_pet_with_streak(&sandbox, 1_800_000, 250_000);
+
+    let summary = sandbox.diagnose_binary();
+    assert_eq!(summary["state_load"], "primary");
+    assert_eq!(
+        summary["pet"]["streak"],
+        serde_json::json!({
+            "ms": 1_800_000,
+            "bonus_percent": 50,
+            "away_ms": 250_000,
+            "phase": "at_risk"
+        })
+    );
+}
+
+#[test]
+fn diagnose_token_flow_pays_the_bonus_and_resets_the_away_counter() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.session();
+    fs::create_dir_all(session.parent().unwrap()).unwrap();
+    fs::write(&session, claude_line("old", 1_000, 0)).unwrap();
+    sandbox.diagnose_binary();
+    write_pet_with_streak(&sandbox, 1_800_000, 250_000);
+
+    // 2 base points at x1.5: 3 points, and the away counter restarts.
+    append(&session, &claude_line("new", 2_000, 0));
+    let summary = sandbox.diagnose_binary();
+    assert_eq!(summary["token_points_earned"], 3);
+    assert_eq!(summary["pet"]["points"], 3);
+    assert_eq!(summary["pet"]["streak"]["ms"], 1_800_000);
+    assert_eq!(summary["pet"]["streak"]["away_ms"], 0);
+    assert_eq!(summary["pet"]["streak"]["phase"], "steady");
+}
+
+#[test]
+fn a_save_from_before_the_streak_existed_diagnoses_as_primary_with_no_streak() {
+    let sandbox = Sandbox::new();
+    sandbox.diagnose_binary();
+    let pet_file = sandbox.data.join("pet.json");
+    let mut raw: Value = serde_json::from_slice(&fs::read(&pet_file).unwrap()).unwrap();
+    let pet = raw["pet"].as_object_mut().unwrap();
+    for field in ["streak_ms", "away_ms", "bonus_remainder"] {
+        pet.remove(field);
+    }
+    fs::write(&pet_file, serde_json::to_vec(&raw).unwrap()).unwrap();
+
+    let summary = sandbox.diagnose_binary();
+    assert_eq!(summary["state_load"], "primary");
+    assert_eq!(summary["pet"]["streak"]["ms"], 0);
+    assert_eq!(summary["pet"]["streak"]["phase"], "steady");
 }
 
 #[test]

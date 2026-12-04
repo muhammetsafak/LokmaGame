@@ -49,6 +49,42 @@ pub struct PetState {
     pub token_remainder: u64,
     /// Active milliseconds not yet worth a point.
     pub active_remainder_ms: u64,
+    /// Input-active milliseconds accumulated without a break. Resets to zero
+    /// once `away_ms` reaches [`Rules::streak_break_ms`].
+    pub streak_ms: u64,
+    /// Milliseconds since the last interaction (input or token flow). Capped
+    /// at [`Rules::streak_break_ms`] so a long idle spell stops changing the
+    /// state (and with it, triggering saves).
+    pub away_ms: u64,
+    /// Streak bonus fraction not yet worth a point, in percent-points
+    /// (`0..100`).
+    pub bonus_remainder: u64,
+}
+
+/// Where the user stands relative to the streak break, derived from
+/// `away_ms` alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreakPhase {
+    /// Input is current (below the idle threshold).
+    Steady,
+    /// Idle, but far from the break.
+    Counting,
+    /// Within [`Rules::streak_warn_ms`] of the break.
+    AtRisk,
+    /// The break threshold has been reached; the streak is gone.
+    Away,
+}
+
+/// The streak as the UI and diagnostics see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreakStatus {
+    pub streak_ms: u64,
+    /// Extra points in percent that the streak currently earns (`0` for none).
+    pub bonus_percent: u32,
+    /// The `streak_ms` at which the next multiplier tier starts (an absolute
+    /// streak value, not a remaining time); `None` at the top tier.
+    pub next_tier_ms: Option<u64>,
+    pub phase: StreakPhase,
 }
 
 impl PetState {
@@ -63,6 +99,45 @@ impl PetState {
             xp: 0,
             token_remainder: 0,
             active_remainder_ms: 0,
+            streak_ms: 0,
+            away_ms: 0,
+            bonus_remainder: 0,
+        }
+    }
+
+    /// Bonus percent the streak earns right now.
+    pub fn bonus_percent(&self, rules: &Rules) -> u32 {
+        rules
+            .streak_tiers
+            .iter()
+            .filter(|(threshold, _)| self.streak_ms >= *threshold)
+            .map(|(_, percent)| *percent)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The streak, its multiplier and how close it is to breaking.
+    pub fn streak_status(&self, rules: &Rules) -> StreakStatus {
+        let next_tier_ms = rules
+            .streak_tiers
+            .iter()
+            .map(|(threshold, _)| *threshold)
+            .filter(|threshold| *threshold > self.streak_ms)
+            .min();
+        let phase = if self.away_ms < rules.idle_threshold_ms {
+            StreakPhase::Steady
+        } else if self.away_ms < rules.streak_break_ms.saturating_sub(rules.streak_warn_ms) {
+            StreakPhase::Counting
+        } else if self.away_ms < rules.streak_break_ms {
+            StreakPhase::AtRisk
+        } else {
+            StreakPhase::Away
+        };
+        StreakStatus {
+            streak_ms: self.streak_ms,
+            bonus_percent: self.bonus_percent(rules),
+            next_tier_ms,
+            phase,
         }
     }
 

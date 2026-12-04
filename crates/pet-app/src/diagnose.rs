@@ -15,7 +15,7 @@
 
 use std::cell::RefCell;
 
-use pet_core::{Need, Rules, TokenUsage};
+use pet_core::{Need, Rules, StreakPhase, TokenUsage};
 use pet_sources::{
     ActivityStatus, IdleSource, ProviderStatus, UsageProvider, system_idle_source,
     system_usage_providers,
@@ -125,6 +125,12 @@ pub fn run(
             "happiness": state.need(Need::Happiness),
             "energy": state.need(Need::Energy),
             "token_remainder": state.token_remainder,
+            "streak": {
+                "ms": snapshot.streak.streak_ms,
+                "bonus_percent": snapshot.streak.bonus_percent,
+                "away_ms": state.away_ms,
+                "phase": phase_label(snapshot.streak.phase),
+            },
         }),
     };
 
@@ -176,6 +182,15 @@ fn update_report(paths: &DataPaths) -> Value {
         UpdateCheckSetting::Unknown { reason } => {
             json!({ "enabled": null, "reason": reason, "key_id": key_id })
         }
+    }
+}
+
+fn phase_label(phase: StreakPhase) -> &'static str {
+    match phase {
+        StreakPhase::Steady => "steady",
+        StreakPhase::Counting => "counting",
+        StreakPhase::AtRisk => "at_risk",
+        StreakPhase::Away => "away",
     }
 }
 

@@ -30,8 +30,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use pet_core::{
-    ActionError, ActionOutcome, Event, LevelProgress, Mood, Need, PetState, Rules, TokenUsage,
-    advance, apply, feed, play, rest,
+    ActionError, ActionOutcome, Event, LevelProgress, Mood, Need, PetState, Rules, StreakPhase,
+    StreakStatus, TokenUsage, advance, apply, feed, play, rest,
 };
 use pet_sources::{
     ActivityStatus, IdleKind, IdleSource, Observation, ProviderStatus, UsageProvider,
@@ -171,6 +171,8 @@ pub struct Snapshot {
     pub points: u64,
     pub xp: u64,
     pub level: LevelProgress,
+    /// The activity streak, its multiplier and break risk.
+    pub streak: StreakStatus,
     pub window_position: Option<WindowPosition>,
     /// Latest activity reading; `Unavailable` until the first one.
     pub activity: ActivityStatus,
@@ -654,6 +656,7 @@ impl Engine {
             points: self.state.points,
             xp: self.state.xp,
             level: self.state.level_progress(&self.rules),
+            streak: self.state.streak_status(&self.rules),
             window_position: self.window_position,
             activity: self.activity,
             idle_kind: self.idle_kind,
@@ -703,6 +706,12 @@ fn placeholder_snapshot() -> Snapshot {
             level: 1,
             xp_into_level: 0,
             xp_for_next_level: 0,
+        },
+        streak: StreakStatus {
+            streak_ms: 0,
+            bonus_percent: 0,
+            next_tier_ms: None,
+            phase: StreakPhase::Steady,
         },
         window_position: None,
         activity: ActivityStatus::Unavailable,

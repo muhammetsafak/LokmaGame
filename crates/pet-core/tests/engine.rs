@@ -1,6 +1,6 @@
 use pet_core::{
-    ActionError, Event, Mood, NEED_SCALE, Need, PetState, Rules, TokenUsage, advance, apply, feed,
-    play, rest,
+    ActionError, Event, Mood, NEED_SCALE, Need, PetState, Rules, StreakPhase, TokenUsage, advance,
+    apply, feed, play, rest,
 };
 
 const HOUR_MS: i64 = 3_600_000;
@@ -346,4 +346,251 @@ fn empty_need_makes_the_pet_sad_but_it_keeps_earning() {
     feed(&mut state, &rules).unwrap();
     assert!(state.need(Need::Hunger) > 0);
     assert_eq!(state.mood(), Mood::Content);
+}
+
+// --- activity streak ---------------------------------------------------------
+
+const SAMPLE_MS: i64 = 5_000;
+const MINUTE_MS: u64 = 60_000;
+
+fn sample(elapsed_ms: i64, idle_ms: u64) -> Event {
+    Event::ActivitySample {
+        elapsed_ms,
+        idle_ms,
+    }
+}
+
+/// A fresh pet holding a streak of `streak_ms`.
+fn with_streak(streak_ms: u64) -> (PetState, Rules) {
+    let (mut state, rules) = fresh();
+    state.streak_ms = streak_ms;
+    (state, rules)
+}
+
+/// Feeds 5 s samples whose idle time runs from `from_idle_ms` up to and
+/// including `to_idle_ms`, like a sampler watching a user who stopped typing.
+fn idle_run(state: &mut PetState, rules: &Rules, from_idle_ms: u64, to_idle_ms: u64) {
+    let mut idle_ms = from_idle_ms;
+    while idle_ms <= to_idle_ms {
+        apply(state, rules, &sample(SAMPLE_MS, idle_ms));
+        idle_ms += SAMPLE_MS as u64;
+    }
+}
+
+#[test]
+fn a_new_pet_has_no_streak() {
+    let (state, rules) = fresh();
+    assert_eq!(
+        (state.streak_ms, state.away_ms, state.bonus_remainder),
+        (0, 0, 0)
+    );
+    let status = state.streak_status(&rules);
+    assert_eq!(status.streak_ms, 0);
+    assert_eq!(status.bonus_percent, 0);
+    assert_eq!(status.next_tier_ms, Some(900_000));
+    assert_eq!(status.phase, StreakPhase::Steady);
+}
+
+#[test]
+fn input_active_time_grows_the_streak_and_idle_time_does_not() {
+    let (mut state, rules) = fresh();
+    apply(&mut state, &rules, &sample(5_000, 0));
+    apply(&mut state, &rules, &sample(5_000, 59_999));
+    assert_eq!(state.streak_ms, 10_000);
+    apply(&mut state, &rules, &sample(5_000, 60_000));
+    assert_eq!(state.streak_ms, 10_000);
+}
+
+#[test]
+fn a_long_sample_grows_the_streak_by_at_most_the_sample_cap() {
+    let (mut state, rules) = fresh();
+    apply(&mut state, &rules, &sample(3_600_000, 0));
+    assert_eq!(state.streak_ms, rules.max_activity_sample_ms);
+    apply(&mut state, &rules, &sample(-5_000, 0));
+    assert_eq!(state.streak_ms, rules.max_activity_sample_ms);
+}
+
+#[test]
+fn the_streak_survives_295_seconds_of_idleness_and_breaks_at_300() {
+    let (mut state, rules) = with_streak(20 * MINUTE_MS);
+    // The user's last input was at idle 0; samples then watch the idle time grow.
+    apply(&mut state, &rules, &sample(SAMPLE_MS, 0));
+    idle_run(&mut state, &rules, 5_000, 295_000);
+    assert_eq!(state.away_ms, 295_000);
+    // Idle readings below the 60 s threshold still count as input-active time:
+    // the initial sample plus the samples at idle 5 s..55 s.
+    assert_eq!(state.streak_ms, 20 * MINUTE_MS + 12 * SAMPLE_MS as u64);
+
+    apply(&mut state, &rules, &sample(SAMPLE_MS, 300_000));
+    assert_eq!(state.streak_ms, 0);
+    assert_eq!(state.away_ms, 300_000);
+}
+
+#[test]
+fn the_streak_is_at_risk_from_240_seconds_of_idleness() {
+    let (mut state, rules) = with_streak(20 * MINUTE_MS);
+    apply(&mut state, &rules, &sample(SAMPLE_MS, 0));
+    assert_eq!(state.streak_status(&rules).phase, StreakPhase::Steady);
+
+    idle_run(&mut state, &rules, 5_000, 55_000);
+    assert_eq!(state.streak_status(&rules).phase, StreakPhase::Steady);
+    idle_run(&mut state, &rules, 60_000, 235_000);
+    assert_eq!(state.away_ms, 235_000);
+    assert_eq!(state.streak_status(&rules).phase, StreakPhase::Counting);
+    idle_run(&mut state, &rules, 240_000, 240_000);
+    assert_eq!(state.streak_status(&rules).phase, StreakPhase::AtRisk);
+    idle_run(&mut state, &rules, 245_000, 295_000);
+    assert_eq!(state.streak_status(&rules).phase, StreakPhase::AtRisk);
+    idle_run(&mut state, &rules, 300_000, 300_000);
+    assert_eq!(state.streak_status(&rules).phase, StreakPhase::Away);
+}
+
+#[test]
+fn a_token_event_while_idle_resets_the_countdown_without_growing_the_streak() {
+    let (mut state, rules) = with_streak(20 * MINUTE_MS);
+    apply(&mut state, &rules, &sample(SAMPLE_MS, 0));
+    idle_run(&mut state, &rules, 5_000, 200_000);
+    assert_eq!(state.away_ms, 200_000);
+    let streak_before = state.streak_ms;
+
+    apply(&mut state, &rules, &tokens(1, 0, 0, 0));
+    assert_eq!(state.away_ms, 0);
+    assert_eq!(state.streak_ms, streak_before);
+    assert_eq!(state.streak_status(&rules).phase, StreakPhase::Steady);
+
+    // 295 s after the event the streak is intact, 300 s after it is gone.
+    let mut idle_ms = 205_000;
+    for _ in 0..59 {
+        apply(&mut state, &rules, &sample(SAMPLE_MS, idle_ms));
+        idle_ms += SAMPLE_MS as u64;
+    }
+    assert_eq!(state.away_ms, 295_000);
+    assert_eq!(state.streak_ms, streak_before);
+    apply(&mut state, &rules, &sample(SAMPLE_MS, idle_ms));
+    assert_eq!(state.away_ms, 300_000);
+    assert_eq!(state.streak_ms, 0);
+}
+
+#[test]
+fn a_token_event_with_no_weighted_tokens_does_not_reset_the_countdown() {
+    let (mut state, rules) = fresh();
+    state.away_ms = 120_000;
+    apply(&mut state, &rules, &tokens(0, 0, 0, 0));
+    assert_eq!(state.away_ms, 120_000);
+}
+
+#[test]
+fn bonus_percent_follows_the_tier_boundaries() {
+    let (mut state, rules) = fresh();
+    for (streak_ms, percent) in [
+        (0, 0),
+        (899_999, 0),
+        (900_000, 25),
+        (1_799_999, 25),
+        (1_800_000, 50),
+        (3_599_999, 50),
+        (3_600_000, 100),
+        (36_000_000, 100),
+    ] {
+        state.streak_ms = streak_ms;
+        assert_eq!(
+            state.streak_status(&rules).bonus_percent,
+            percent,
+            "streak_ms={streak_ms}"
+        );
+    }
+}
+
+#[test]
+fn next_tier_is_the_streak_value_where_the_next_multiplier_starts() {
+    let (mut state, rules) = fresh();
+    for (streak_ms, next) in [
+        (0, Some(900_000)),
+        (900_000, Some(1_800_000)),
+        (1_800_000, Some(3_600_000)),
+        (3_600_000, None),
+    ] {
+        state.streak_ms = streak_ms;
+        assert_eq!(state.streak_status(&rules).next_tier_ms, next);
+    }
+}
+
+#[test]
+fn the_bonus_fraction_carries_over_between_events() {
+    let (mut state, rules) = with_streak(30 * MINUTE_MS); // x1.5
+    // 1000 weighted tokens = 1 base point; the half bonus point is carried.
+    assert_eq!(apply(&mut state, &rules, &tokens(1_000, 0, 0, 0)), 1);
+    assert_eq!(state.bonus_remainder, 50);
+    assert_eq!(apply(&mut state, &rules, &tokens(1_000, 0, 0, 0)), 2);
+    assert_eq!(state.bonus_remainder, 0);
+    assert_eq!(state.points, 3);
+}
+
+#[test]
+fn the_bonus_applies_to_activity_points_too() {
+    let (mut state, rules) = with_streak(60 * MINUTE_MS); // x2
+    state.active_remainder_ms = 55_000;
+    // 5 s completes the minute: 1 base + 1 bonus point.
+    assert_eq!(apply(&mut state, &rules, &sample(5_000, 0)), 2);
+}
+
+#[test]
+fn the_bonus_uses_the_multiplier_from_before_the_event() {
+    let (mut state, rules) = with_streak(900_000 - 5_000);
+    state.active_remainder_ms = 55_000;
+    // This sample lifts the streak into x1.25, but pays at the old (zero) rate.
+    assert_eq!(apply(&mut state, &rules, &sample(5_000, 0)), 1);
+    assert_eq!(state.streak_status(&rules).bonus_percent, 25);
+    assert_eq!(state.bonus_remainder, 0);
+
+    // The next point-earning event pays 25 %: four base points earn one bonus.
+    assert_eq!(apply(&mut state, &rules, &tokens(4_000, 0, 0, 0)), 5);
+}
+
+#[test]
+fn no_streak_means_no_bonus_and_no_remainder() {
+    let (mut state, rules) = fresh();
+    assert_eq!(apply(&mut state, &rules, &tokens(10_000, 0, 0, 0)), 10);
+    assert_eq!(state.bonus_remainder, 0);
+}
+
+#[test]
+fn without_samples_the_streak_does_not_change() {
+    let (mut state, rules) = with_streak(20 * MINUTE_MS);
+    state.away_ms = 100_000;
+    let before = state.clone();
+    // A lock, sleep or unreadable sensor sends no sample; time passing alone
+    // (needs decay) leaves the streak fields alone.
+    advance(&mut state, &rules, 10 * HOUR_MS);
+    assert_eq!(
+        (state.streak_ms, state.away_ms, state.bonus_remainder),
+        (before.streak_ms, before.away_ms, before.bonus_remainder)
+    );
+    // A zero-length idle sample is a no-op for the streak too.
+    apply(&mut state, &rules, &sample(0, 200_000));
+    assert_eq!(state.away_ms, 100_000);
+}
+
+#[test]
+fn away_ms_is_capped_so_idle_samples_stop_changing_the_state() {
+    let (mut state, rules) = with_streak(20 * MINUTE_MS);
+    idle_run(&mut state, &rules, 5_000, 400_000);
+    assert_eq!(state.streak_ms, 0);
+    assert_eq!(state.away_ms, rules.streak_break_ms);
+
+    let settled = state.clone();
+    for _ in 0..100 {
+        apply(&mut state, &rules, &sample(SAMPLE_MS, 900_000));
+    }
+    assert_eq!(state, settled);
+}
+
+#[test]
+fn input_after_a_break_starts_a_new_streak() {
+    let (mut state, rules) = with_streak(20 * MINUTE_MS);
+    idle_run(&mut state, &rules, 5_000, 400_000);
+    apply(&mut state, &rules, &sample(SAMPLE_MS, 0));
+    assert_eq!(state.streak_ms, SAMPLE_MS as u64);
+    assert_eq!(state.away_ms, 0);
+    assert_eq!(state.streak_status(&rules).bonus_percent, 0);
 }

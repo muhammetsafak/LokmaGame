@@ -31,17 +31,33 @@ pub fn advance(state: &mut PetState, rules: &Rules, elapsed_ms: i64) {
 }
 
 /// Converts an event into points, adds them to the balance and returns how
-/// many whole points were earned. Fractions carry over in the state.
+/// many whole points were earned (base points plus streak bonus). Fractions
+/// carry over in the state.
+///
+/// Events also drive the activity streak: input-active samples grow it, a
+/// token flow resets the away counter without growing it, and
+/// [`Rules::streak_break_ms`] without either resets it. The bonus uses the
+/// multiplier from *before* the event.
 pub fn apply(state: &mut PetState, rules: &Rules, event: &Event) -> u64 {
-    let earned = match event {
+    let bonus_percent = state.bonus_percent(rules);
+    let base = match event {
         Event::TokenUsage(usage) => token_points(state, rules, usage),
         Event::ActivitySample {
             elapsed_ms,
             idle_ms,
         } => activity_points(state, rules, *elapsed_ms, *idle_ms),
     };
+    let earned = base.saturating_add(streak_bonus(state, base, bonus_percent));
     state.points = state.points.saturating_add(earned);
     earned
+}
+
+/// Whole bonus points for `base` points at `percent`; the fraction stays in
+/// `state.bonus_remainder`.
+fn streak_bonus(state: &mut PetState, base: u64, percent: u32) -> u64 {
+    let total = u128::from(state.bonus_remainder) + u128::from(base) * u128::from(percent);
+    state.bonus_remainder = u64::try_from(total % 100).unwrap_or(0);
+    u64::try_from(total / 100).unwrap_or(u64::MAX)
 }
 
 fn token_points(state: &mut PetState, rules: &Rules, usage: &TokenUsage) -> u64 {
@@ -49,6 +65,11 @@ fn token_points(state: &mut PetState, rules: &Rules, usage: &TokenUsage) -> u64 
         + u128::from(usage.output) * u128::from(rules.output_weight)
         + u128::from(usage.cache_write) * u128::from(rules.cache_write_weight)
         + u128::from(usage.cache_read) * u128::from(rules.cache_read_weight);
+    if weighted > 0 {
+        // Token flow is not a gap: it restarts the break countdown, but only
+        // input grows the streak.
+        state.away_ms = 0;
+    }
     let divisor =
         u128::from(rules.tokens_per_point.max(1)) * u128::from(rules.token_weight_scale.max(1));
     let total = u128::from(state.token_remainder) + weighted;
@@ -57,12 +78,21 @@ fn token_points(state: &mut PetState, rules: &Rules, usage: &TokenUsage) -> u64 
 }
 
 fn activity_points(state: &mut PetState, rules: &Rules, elapsed_ms: i64, idle_ms: u64) -> u64 {
-    if idle_ms >= rules.idle_threshold_ms {
-        return 0;
-    }
     let elapsed = u64::try_from(elapsed_ms)
         .unwrap_or(0)
         .min(rules.max_activity_sample_ms);
+    if idle_ms >= rules.idle_threshold_ms {
+        state.away_ms = state
+            .away_ms
+            .saturating_add(elapsed)
+            .min(rules.streak_break_ms);
+        if state.away_ms >= rules.streak_break_ms {
+            state.streak_ms = 0;
+        }
+        return 0;
+    }
+    state.streak_ms = state.streak_ms.saturating_add(elapsed);
+    state.away_ms = idle_ms;
     let per_point = rules.active_ms_per_point.max(1);
     let total = state.active_remainder_ms.saturating_add(elapsed);
     state.active_remainder_ms = total % per_point;

@@ -36,6 +36,9 @@ fn sample_state(rules: &Rules) -> PetState {
     state.xp = 7;
     state.token_remainder = 5;
     state.active_remainder_ms = 1234;
+    state.streak_ms = 1_234_000;
+    state.away_ms = 45_000;
+    state.bonus_remainder = 50;
     state
 }
 
@@ -126,7 +129,88 @@ fn on_disk_envelope_has_the_documented_fields() {
     assert_eq!(raw["schema_version"], 1);
     assert_eq!(raw["saved_at"], T0);
     assert_eq!(raw["pet"]["points"], 42);
+    assert_eq!(raw["pet"]["streak_ms"], 1_234_000);
+    assert_eq!(raw["pet"]["away_ms"], 45_000);
+    assert_eq!(raw["pet"]["bonus_remainder"], 50);
     assert!(raw.get("window_position").is_none());
+}
+
+#[test]
+fn a_file_without_streak_fields_loads_with_a_zero_streak_at_schema_one() {
+    let (_dir, paths) = setup();
+    let rules = Rules::default();
+    let mut raw = serde_json::to_value(PetFile::new(&sample_state(&rules), T0, None)).unwrap();
+    let pet = raw["pet"].as_object_mut().unwrap();
+    for field in ["streak_ms", "away_ms", "bonus_remainder"] {
+        assert!(pet.remove(field).is_some());
+    }
+    assert_eq!(raw["schema_version"], 1);
+    fs::write(paths.pet_file(), serde_json::to_vec(&raw).unwrap()).unwrap();
+
+    let mut store = PetStore::new(paths.pet_file());
+    let (file, source) = load_pet(&mut store, &rules);
+    assert_eq!(source, LoadSource::Primary);
+    assert!(corrupt_files(paths.dir()).is_empty());
+    let state = file.to_state(&rules);
+    assert_eq!(
+        (state.streak_ms, state.away_ms, state.bonus_remainder),
+        (0, 0, 0)
+    );
+    // Everything else came through.
+    assert_eq!(state.points, 42);
+    assert_eq!(state.active_remainder_ms, 1234);
+}
+
+#[test]
+fn a_saved_away_time_past_the_break_is_clamped_on_load() {
+    let (_dir, paths) = setup();
+    let rules = Rules::default();
+    let mut state = sample_state(&rules);
+    state.away_ms = rules.streak_break_ms + 10_000_000;
+    state.bonus_remainder = 250;
+    PetStore::new(paths.pet_file())
+        .save(&PetFile::new(&state, T0, None))
+        .unwrap();
+
+    let mut store = PetStore::new(paths.pet_file());
+    let (file, source) = load_pet(&mut store, &rules);
+    assert_eq!(source, LoadSource::Primary);
+    let loaded = file.to_state(&rules);
+    assert_eq!(loaded.away_ms, rules.streak_break_ms);
+    assert_eq!(loaded.bonus_remainder, 50);
+    // The break threshold was passed, so the streak is gone with it.
+    assert_eq!(loaded.streak_ms, 0);
+}
+
+#[test]
+fn a_lowered_break_threshold_does_not_revive_a_streak_on_load() {
+    let (_dir, paths) = setup();
+    let mut state = sample_state(&Rules::default());
+    state.streak_ms = 2_400_000;
+    state.away_ms = 250_000;
+    PetStore::new(paths.pet_file())
+        .save(&PetFile::new(&state, T0, None))
+        .unwrap();
+
+    // Under the default 300 s threshold the streak is intact...
+    let rules = Rules::default();
+    let mut store = PetStore::new(paths.pet_file());
+    let (file, _) = load_pet(&mut store, &rules);
+    let loaded = file.to_state(&rules);
+    assert_eq!((loaded.streak_ms, loaded.away_ms), (2_400_000, 250_000));
+
+    // ...but a file read under a 200 s threshold is already past the break.
+    let lowered = Rules {
+        streak_break_ms: 200_000,
+        ..Rules::default()
+    };
+    let loaded = file.to_state(&lowered);
+    assert_eq!((loaded.streak_ms, loaded.away_ms), (0, 200_000));
+    assert_eq!(
+        loaded.streak_status(&lowered).phase,
+        pet_core::StreakPhase::Away
+    );
+    assert_eq!(loaded.streak_status(&lowered).bonus_percent, 0);
 }
 
 #[test]

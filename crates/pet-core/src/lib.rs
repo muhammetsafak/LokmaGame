@@ -17,4 +17,4 @@ pub mod state;
 pub use engine::{ActionError, ActionOutcome, advance, apply, feed, play, rest};
 pub use events::{Event, TokenUsage};
 pub use rules::{ActionRule, Rules};
-pub use state::{LevelProgress, Mood, NEED_SCALE, Need, PetState};
+pub use state::{LevelProgress, Mood, NEED_SCALE, Need, PetState, StreakPhase, StreakStatus};

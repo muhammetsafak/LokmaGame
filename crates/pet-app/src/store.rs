@@ -432,6 +432,14 @@ pub struct PetRecord {
     pub xp: u64,
     pub token_remainder: u64,
     pub active_remainder_ms: u64,
+    // The streak fields are optional on disk (ADR-016): a file written before
+    // they existed loads with the streak at zero, `schema_version` stays 1.
+    #[serde(default)]
+    pub streak_ms: u64,
+    #[serde(default)]
+    pub away_ms: u64,
+    #[serde(default)]
+    pub bonus_remainder: u64,
 }
 
 /// Window position in logical pixels (the UI layer clamps it to a monitor).
@@ -461,6 +469,9 @@ impl PetFile {
                 xp: state.xp,
                 token_remainder: state.token_remainder,
                 active_remainder_ms: state.active_remainder_ms,
+                streak_ms: state.streak_ms,
+                away_ms: state.away_ms,
+                bonus_remainder: state.bonus_remainder,
             },
             window_position,
         }
@@ -479,6 +490,18 @@ impl PetFile {
             xp: self.pet.xp,
             token_remainder: self.pet.token_remainder,
             active_remainder_ms: self.pet.active_remainder_ms,
+            // A saved away time at or past the break threshold means the
+            // streak is already broken (the engine zeroes both together); a
+            // lowered threshold or a hand-edited file must not revive it.
+            streak_ms: if self.pet.away_ms >= rules.streak_break_ms {
+                0
+            } else {
+                self.pet.streak_ms
+            },
+            // Clamped like the needs: a rule change (or a hand-edited file)
+            // never leaves the state past the break threshold.
+            away_ms: self.pet.away_ms.min(rules.streak_break_ms),
+            bonus_remainder: self.pet.bonus_remainder % 100,
         }
     }
 }

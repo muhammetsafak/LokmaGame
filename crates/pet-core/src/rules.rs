@@ -40,6 +40,16 @@ pub struct Rules {
     /// this value, so samplers should poll at least this often.
     pub max_activity_sample_ms: u64,
 
+    /// Input-free time (milliseconds) after which the activity streak resets.
+    /// Time with token flow does not count: see [`crate::apply`].
+    pub streak_break_ms: u64,
+    /// How long before the break (milliseconds) the streak counts as at risk.
+    pub streak_warn_ms: u64,
+    /// Streak multiplier tiers as `(streak_ms, bonus_percent)`: once the streak
+    /// reaches `streak_ms`, earned points get `bonus_percent` extra. The
+    /// highest reached tier applies, so the last one is the cap.
+    pub streak_tiers: Vec<(u64, u32)>,
+
     pub feed: ActionRule,
     pub play: ActionRule,
     pub rest: ActionRule,
@@ -69,6 +79,10 @@ impl Default for Rules {
             active_ms_per_point: 60_000,
             idle_threshold_ms: 60_000,
             max_activity_sample_ms: 60_000,
+
+            streak_break_ms: 300_000,
+            streak_warn_ms: 60_000,
+            streak_tiers: vec![(900_000, 25), (1_800_000, 50), (3_600_000, 100)],
 
             feed: ActionRule {
                 cost_points: 10,

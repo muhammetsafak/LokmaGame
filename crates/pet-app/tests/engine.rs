@@ -246,6 +246,115 @@ fn idle_readings_earn_nothing() {
     assert_eq!(opened.engine.snapshot().activity, ActivityStatus::Idle);
 }
 
+/// Polls `worker` for readings `from..to` (5 s apart) and hands every event to
+/// the engine at the fixed wall-clock time `T0`, so needs do not decay.
+fn run_readings(opened: &mut Opened, worker: &mut SensorWorker, from: i64, to: i64) {
+    let sink = VecSink::default();
+    for step in from..to {
+        worker.poll_idle(step * 5_000, &sink).unwrap();
+    }
+    for event in sink.events.take() {
+        opened.engine.handle(sensor(event), T0);
+    }
+}
+
+/// 13 active readings (1 s idle), then idleness for as long as polled.
+fn active_then_idle() -> FakeIdle {
+    let active = (0..13).map(|_| Ok(Duration::from_secs(1)));
+    let idle = (0..400).map(|_| Ok(Duration::from_secs(600)));
+    FakeIdle {
+        readings: active.chain(idle).collect(),
+        last: Ok(Duration::from_secs(600)),
+    }
+}
+
+#[test]
+fn input_activity_builds_a_streak_and_the_snapshot_shows_the_multiplier() {
+    let (_dir, paths) = setup();
+    let mut opened = open(&paths, T0);
+    let rules = Rules::default();
+    let mut worker = SensorWorker::new(
+        Box::new(FakeIdle::always(Duration::from_secs(1))),
+        &rules,
+        vec![],
+        opened.engine.scan_enabled(),
+    );
+
+    // 13 readings: 12 samples, 60 s of input.
+    run_readings(&mut opened, &mut worker, 0, 13);
+    let streak = opened.engine.snapshot().streak;
+    assert_eq!(streak.streak_ms, 60_000);
+    assert_eq!(streak.bonus_percent, 0);
+    assert_eq!(streak.next_tier_ms, Some(900_000));
+    assert_eq!(streak.phase, pet_core::StreakPhase::Steady);
+
+    // 181 readings in all: 900 s of input reaches the first tier.
+    run_readings(&mut opened, &mut worker, 13, 181);
+    let streak = opened.engine.snapshot().streak;
+    assert_eq!(streak.streak_ms, 900_000);
+    assert_eq!(streak.bonus_percent, 25);
+    assert_eq!(streak.next_tier_ms, Some(1_800_000));
+}
+
+#[test]
+fn a_long_idle_spell_breaks_the_streak_and_then_stops_dirtying_the_pet() {
+    let (_dir, paths) = setup();
+    let mut opened = open(&paths, T0);
+    let rules = Rules::default();
+    let mut worker = SensorWorker::new(
+        Box::new(active_then_idle()),
+        &rules,
+        vec![],
+        opened.engine.scan_enabled(),
+    );
+
+    run_readings(&mut opened, &mut worker, 0, 13);
+    assert_eq!(opened.engine.snapshot().streak.streak_ms, 60_000);
+
+    // The last active sample left 1 s away; 59 idle samples add 295 s.
+    run_readings(&mut opened, &mut worker, 13, 13 + 59);
+    assert_eq!(opened.engine.snapshot().streak.streak_ms, 60_000);
+    assert_eq!(
+        opened.engine.snapshot().streak.phase,
+        pet_core::StreakPhase::AtRisk
+    );
+    run_readings(&mut opened, &mut worker, 13 + 59, 13 + 61);
+    let snapshot = opened.engine.snapshot();
+    assert_eq!(snapshot.streak.streak_ms, 0);
+    assert_eq!(snapshot.streak.phase, pet_core::StreakPhase::Away);
+
+    // Once capped, more idle samples change nothing worth saving.
+    opened.engine.save_now(T0, true);
+    assert!(!opened.engine.is_dirty());
+    let settled = opened.engine.state().clone();
+    run_readings(&mut opened, &mut worker, 13 + 61, 13 + 161);
+    assert_eq!(opened.engine.state(), &settled);
+    assert!(!opened.engine.is_dirty());
+}
+
+#[test]
+fn a_token_scan_restarts_the_break_countdown() {
+    let (_dir, paths) = setup();
+    let mut opened = open(&paths, T0);
+    let rules = Rules::default();
+    let mut worker = SensorWorker::new(
+        Box::new(active_then_idle()),
+        &rules,
+        vec![],
+        opened.engine.scan_enabled(),
+    );
+    run_readings(&mut opened, &mut worker, 0, 13 + 55);
+    assert_eq!(opened.engine.state().away_ms, 276_000);
+
+    opened
+        .engine
+        .handle(sensor(usage_event(usage(1_000, 0, 0, 0), None)), T0);
+    let snapshot = opened.engine.snapshot();
+    assert_eq!(opened.engine.state().away_ms, 0);
+    assert_eq!(snapshot.streak.streak_ms, 60_000);
+    assert_eq!(snapshot.streak.phase, pet_core::StreakPhase::Steady);
+}
+
 #[test]
 fn token_usage_becomes_points_by_the_core_rule() {
     let (_dir, paths) = setup();

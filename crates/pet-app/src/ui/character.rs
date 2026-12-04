@@ -416,6 +416,12 @@ mod tests {
                 xp_into_level: 0,
                 xp_for_next_level: 100,
             },
+            streak: pet_core::StreakStatus {
+                streak_ms: 0,
+                bonus_percent: 0,
+                next_tier_ms: None,
+                phase: pet_core::StreakPhase::Steady,
+            },
             window_position: None,
             activity: ActivityStatus::Active,
             idle_kind: None,
