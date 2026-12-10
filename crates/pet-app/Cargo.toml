@@ -50,7 +50,7 @@ tempfile = "3"
 
 # Windows and macOS: native tray backends.
 [target.'cfg(not(target_os = "linux"))'.dependencies]
-tray-icon = "0.27"
+tray-icon = "0.28"
 
 # Linux: pure D-Bus StatusNotifierItem backend (ksni); no GTK / appindicator.
 [target.'cfg(target_os = "linux")'.dependencies]
